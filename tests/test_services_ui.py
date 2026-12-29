@@ -111,6 +111,11 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
+def no_vault():
+    from lumicontrol.services.credential_manager import SecureStorageUnavailable
+    raise SecureStorageUnavailable
+
+
 def test_panel_drives_core(app):
     """Real widgets, real core thread, mock devices."""
     import time
@@ -147,6 +152,16 @@ def test_panel_drives_core(app):
         for key, _t, _i in SettingsWindow.PAGES:
             window.open_page(key)
         app.processEvents()
+        # a stored login is visible even when the strip is not connected
+        credentials = controller.credentials
+        credentials._backend_factory = no_vault
+        credentials._session = None
+        window._show_account()
+        assert "nejsou" in window._account.text() and not window._forget.isEnabled()
+        credentials._session = ("a@b.cz", "tajne")
+        window._show_account()
+        assert "a@b.cz" in window._account.text() and "tajne" not in window._account.text()
+        assert window._login_button.text() == "Změnit…" and window._forget.isEnabled()
         window.hide()
         panel.hide()
         controller.manager.listeners.clear()

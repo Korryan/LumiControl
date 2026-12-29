@@ -20,8 +20,9 @@ from .base_device import Adapter, AuthenticationFailed, DeviceError, NotConfigur
 log = logging.getLogger(__name__)
 THIRD_PARTY_HINT = ("Zkontrolujte e-mail a heslo účtu Tapo. Pokud jsou správné, může být v aplikaci Tapo vypnutá volba "
                     "„Kompatibilita s produkty třetích stran“ (Já → Služby třetích stran, dříve Tapo Lab).")
-ENCRYPTION_HINT = ("Firmware pásku používá šifrování, které knihovna python-kasa nepodporuje. Pomoci může volba "
-                   "„Kompatibilita s produkty třetích stran“ v aplikaci Tapo.")
+ENCRYPTION_HINT = ("Pásek používá nové zabezpečení ({scheme}), které LumiControl zatím neumí. Heslem to není, k jeho ověření "
+                   "nedošlo. V aplikaci Tapo (telefon na stejné Wi-Fi jako pásek) vypněte a znovu zapněte "
+                   "„Kompatibilitu s produkty třetích stran“. Připojení se pak zkusí samo.")
 
 
 @dataclass(frozen=True)
@@ -124,7 +125,10 @@ class TapoAdapter(Adapter):
         if isinstance(error, AuthenticationError):
             return AuthenticationFailed("Přihlášení k pásku se nezdařilo. " + THIRD_PARTY_HINT)
         if isinstance(error, UnsupportedEncryptionError):
-            return AuthenticationFailed(ENCRYPTION_HINT)
+            # Raised by discovery before any login, so retrying cannot lock the account.
+            scheme = error.encryption_type if str(error.encryption_type).isalnum() else "neznámé"
+            log.info("Tapo device requires unsupported encryption %s", scheme)
+            return DeviceError(ENCRYPTION_HINT.format(scheme=scheme))
         if isinstance(error, UnsupportedDeviceError):
             return DeviceError("Toto zařízení knihovna python-kasa nepodporuje.")
         if isinstance(error, (KasaException, OSError, TimeoutError)):

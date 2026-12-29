@@ -32,6 +32,9 @@ telemetry, no cloud service, no administrator rights.
 2. **Přihlásit…** and enter the Tapo account. It is stored only in Windows Credential Manager and is never sent anywhere
    but to the strip.
 3. If the login is refused although the password is right, check *Third-Party Compatibility* in the Tapo mobile app.
+4. Newer strip firmware uses the TPAP protocol, which python-kasa 0.13.0 does not support
+   ([issue](https://github.com/python-kasa/python-kasa/issues/1590)). LumiControl then reports a new security scheme. Turn
+   *Third-Party Compatibility* off and on again with the phone on the same Wi-Fi. This helps on some firmware versions only.
 4. Reserve a fixed IP address for the strip in the router.
 
 ## Lights right after power-on

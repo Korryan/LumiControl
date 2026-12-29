@@ -56,6 +56,15 @@ class FakeStrip:
         pass
 
 
+def DeferredLike(adapter):
+    """The wrapper used by the application."""
+    from lumicontrol.devices.base_device import DeferredAdapter
+
+    class Fast(DeferredAdapter):
+        poll_interval = 0.02
+    return Fast("Tapo", (Group.TAPO,), lambda: adapter, lambda: None)
+
+
 @pytest.fixture
 def strip(monkeypatch):
     fake = FakeStrip()
@@ -128,7 +137,7 @@ async def test_not_configured_and_missing_login():
 
 @pytest.mark.parametrize("error, kind, text", [
     (AuthenticationError("secret detail"), AuthenticationFailed, "třetích stran"),
-    (UnsupportedEncryptionError("x", encryption_type="TPAP", host="h"), AuthenticationFailed, "šifrování"),
+    (UnsupportedEncryptionError("x", encryption_type="TPAP", host="h"), DeviceError, "TPAP.*Heslem to není"),
     (KasaException("secret detail"), DeviceError, "neodpovídá")])
 async def test_errors_are_translated_without_details(strip, error, kind, text):
     adapter, _ = make()
@@ -155,6 +164,19 @@ async def test_wrong_password_is_not_retried(strip, make_manager):
         await manager.stop()
     finally:
         type(adapter).poll_interval = original
+
+
+async def test_unsupported_encryption_recovers_without_user(strip, make_manager):
+    """After the setting is changed in the Tapo app the strip connects by itself."""
+    adapter, _ = make()
+    strip.error = UnsupportedEncryptionError("x", encryption_type="TPAP", host="h")
+    manager = make_manager(adapters=[DeferredLike(adapter)])
+    manager.start()
+    await until(lambda: "TPAP" in manager.snapshot().status[Group.TAPO].message)
+    assert manager.snapshot().status[Group.TAPO].connection is Connection.DISCONNECTED
+    strip.error = None
+    await until(lambda: manager.snapshot().status[Group.TAPO].connection is Connection.CONNECTED)
+    await manager.stop()
 
 
 async def test_slow_integration_does_not_delay_others(make_manager):

@@ -408,6 +408,9 @@ class SettingsWindow(QWidget):
     def _build_tapo(self, title: str) -> Page:
         page = Page(title, "Pásek se ovládá přímo v místní síti. Změny z mobilní aplikace se převezmou, nepřepisují se.")
         self._tapo_status = self._status_card(page)
+        retry = QPushButton("Zkusit znovu")
+        retry.clicked.connect(lambda: self._reconnect("Tapo"))
+        page.option("Připojení", "Použijte po změně nastavení v aplikaci Tapo.", retry)
         self._switch(page, "Používat LED pásek", "", "tapo_enabled", lambda: self._reconnect("Tapo"))
         self._host = QLineEdit(self._settings.tapo_host)
         self._host.setPlaceholderText("např. 192.168.1.50")
@@ -420,11 +423,15 @@ class SettingsWindow(QWidget):
         page.option("Vyhledání", "Pošle dotaz do místní sítě. Windows se může zeptat na povolení ve firewallu.", self._find)
         self._found_box = QVBoxLayout()
         page.box.addLayout(self._found_box)
-        login, self._forget = QPushButton("Přihlásit…"), QPushButton("Odstranit")
-        login.clicked.connect(self._login)
+        self._login_button, self._forget = QPushButton("Přihlásit…"), QPushButton("Odstranit")
+        self._login_button.clicked.connect(self._login)
         self._forget.clicked.connect(self._forget_login)
-        page.option("Účet Tapo", "Stejný e-mail a heslo jako v mobilní aplikaci. Ukládá se do Správce pověření Windows.",
-                    login, self._forget)
+        account = page.option("Účet Tapo", "Stejný e-mail a heslo jako v mobilní aplikaci. Ukládá se do Správce pověření "
+                              "Windows.", self._login_button, self._forget)
+        self._account = label("", "value", wrap=True)
+        self._account.setTextFormat(Qt.TextFormat.PlainText)
+        account.body.addWidget(self._account)
+        self._show_account()
         interval = QSpinBox()
         interval.setRange(5, 600)
         interval.setSuffix(" s")
@@ -478,6 +485,13 @@ class SettingsWindow(QWidget):
             return await discover_devices()
         self._controller.run_async(search(), done)
 
+    def _show_account(self) -> None:
+        """Say whether a login is stored, independently of the connection state."""
+        stored = self._controller.credentials.get()
+        self._account.setText(f"Přihlašovací údaje jsou zadané: {stored[0]}" if stored else "Přihlašovací údaje nejsou zadané.")
+        self._login_button.setText("Změnit…" if stored else "Přihlásit…")
+        self._forget.setEnabled(stored is not None)
+
     def _login(self) -> None:
         dialog = LoginDialog(self._controller.credentials.secure_storage_available, self)
         if dialog.exec():
@@ -486,12 +500,14 @@ class SettingsWindow(QWidget):
             except SecureStorageUnavailable:
                 notify(self, "Přihlášení se neuložilo", "Zabezpečené úložiště Windows není dostupné. Přihlášení platí do "
                        "ukončení aplikace a nikam se nezapsalo.")
+            self._show_account()
             self._reconnect("Tapo")
 
     def _forget_login(self) -> None:
         if ask(self, "Odstranit přihlášení?", "Uložený e-mail a heslo účtu Tapo se smažou ze Správce pověření Windows. "
                "LED pásek se odpojí, dokud se znovu nepřihlásíte.", "Odstranit"):
             self._controller.credentials.delete()
+            self._show_account()
             self._reconnect("Tapo")
 
     # -- lighting --------------------------------------------------------------------------------------

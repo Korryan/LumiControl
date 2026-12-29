@@ -13,7 +13,7 @@ the target PC was not available. Column meaning:
 | 5 ARGB fans on motherboard headers | Expected full, unverified | Controlled as zones of the motherboard | - | - |
 | Kingston Fury DDR4 | Expected full, unverified | Colour and brightness; **no** save support | - | - |
 | ASUS GeForce RTX 3060 Ti | Depends on exact model | TUF, KO and ROG Strix variants are listed; other variants are not in the lists reviewed | - | - |
-| Tapo L900 | Expected full, unverified | L900-5 and L900-10 are listed by python-kasa | - | - |
+| Tapo L900 | Depends on firmware | Listed by python-kasa, but the target strip reported unsupported encryption (newer TPAP firmware); see README | - | - |
 | Rapture X-RAY (RPT-GEKC10RB) | **Manual only** | No PC software or API found | - | - |
 | Rapture Anaconda (RPT-GMDA3325RB) | **Manual only** | Vendor software exists; no documented API found | - | - |
 
