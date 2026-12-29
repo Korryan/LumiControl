@@ -7,7 +7,7 @@ from fake_openrgb import FakeServer, board, make_device
 from openrgb.utils import DeviceType
 
 from lumicontrol.core.color import RGB
-from lumicontrol.core.lighting_state import Connection, Group, Target
+from lumicontrol.core.lighting_state import Connection, Group, Target, Tuning
 from lumicontrol.core.settings_manager import Settings
 from lumicontrol.devices.base_device import DeviceError, NotConfigured
 from lumicontrol.devices.openrgb_controller import OpenRGBAdapter
@@ -90,6 +90,28 @@ async def test_zone_override(adapter, server):
     await until(lambda: server.kinds().count(1051) == 3)
     zones = [p[2] for p in server.packets if p[0] == 1051 and p[1] == 0]
     assert zones[0].endswith(SCALED * 2) and zones[1].endswith(bytes((0, 0, 128, 0)) * 3)
+
+
+async def test_zone_tuning_with_shared_color(adapter, server):
+    """Fans on one header are darkened while the rest of the board keeps the group look."""
+    board = adapter.infos[0]
+    adapter.settings.set_tuning("pc", Tuning(level=50))
+    adapter.settings.set_tuning(board.zones[1].key, Tuning(tone=-50, level=80))
+    await adapter.apply({Group.PC: Target(True, RGB(200, 100, 0), 50, base=(RGB(200, 100, 0), 100))})
+    await until(lambda: server.kinds().count(1051) == 3)
+    zones = [p[2] for p in server.packets if p[0] == 1051 and p[1] == 0]
+    assert zones[0].endswith(bytes((100, 50, 0, 0)) * 2)
+    assert zones[1].endswith(bytes((80, 40, 0, 0)) * 3)      # 100 % * 80 % of the half-dark colour
+
+
+async def test_tuned_zone_does_not_flash_during_fade(adapter, server):
+    from lumicontrol.core.synchronization import _between
+    adapter.settings.openrgb_overrides = {adapter.infos[0].zones[1].key: "#0000FF"}
+    dim = Target(True, RGB(200, 0, 0), 10, base=(RGB(200, 0, 0), 10))
+    await adapter.apply({Group.PC: _between(dim, Target(True, RGB(0, 200, 0), 10, base=(RGB(0, 200, 0), 10)), .5)})
+    await until(lambda: server.kinds().count(1051) == 3)
+    zone = [p[2] for p in server.packets if p[0] == 1051 and p[1] == 0][1]
+    assert zone.endswith(bytes((0, 0, 26, 0)) * 3)
 
 
 async def test_effect_mode_selected_by_user(adapter, server):

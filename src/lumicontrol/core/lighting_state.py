@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
-from .color import BLACK, RGB, WHITE, parse_hex, scale
+from .color import BLACK, RGB, WHITE, calibrated, parse_hex, scale, toned
 
 
 class Group(str, Enum):
@@ -109,12 +109,28 @@ class GroupState:
 
 
 @dataclass(frozen=True)
+class Tuning:
+    """Permanent correction of one group, device or zone.
+
+    It is applied on top of whatever colour and brightness is chosen, so
+    devices can share a colour and still be matched to each other.
+    """
+
+    tone: int = 0        # -90 (towards black) .. 90 (towards white)
+    level: int = 100     # percent of the chosen brightness
+
+    def apply(self, color: RGB, brightness: int) -> tuple[RGB, int]:
+        return toned(color, self.tone), calibrated(brightness, self.level)
+
+
+@dataclass(frozen=True)
 class Target:
     """Effective output for one group after calibration and blackout."""
 
     power: bool
     color: RGB
     brightness: int
+    base: tuple[RGB, int] | None = None    # before group tuning, for devices tuned on their own
 
     @property
     def lit(self) -> bool:

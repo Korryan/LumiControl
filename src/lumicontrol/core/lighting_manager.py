@@ -16,8 +16,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from ..devices.base_device import Adapter, DeviceError
-from .color import RGB, calibrated, rgb_to_hsv, uncalibrated
-from .lighting_state import (Connection, Group, GroupState, GroupStatus, Reading, Snapshot, Target)
+from .color import RGB, rgb_to_hsv, toned, uncalibrated, untoned
+from .lighting_state import (Connection, Group, GroupState, GroupStatus, Reading, Snapshot, Target, Tuning)
 from .profile_manager import Profile, ProfileManager
 from .settings_manager import SettingsManager
 from .storage import load_or_none, write_json
@@ -168,7 +168,7 @@ class LightingManager:
                 runtime.reconnect()
 
     def resend(self, groups: list[Group] | None = None) -> None:
-        """Send the current state again, e.g. after calibration changed."""
+        """Send the current state again, e.g. after tuning changed."""
         self._send(groups or list(Group))
         self._changed(save=False)
 
@@ -226,8 +226,11 @@ class LightingManager:
     def target(self, group: Group) -> Target:
         state = self.groups[group]
         dark = bool(self._blackouts) and group in self._blackout_groups()
-        return Target(state.power and not dark, state.color,
-                      calibrated(state.brightness, self.settings.calibration[group.value]))
+        return Target(state.power and not dark, *self._tuning(group).apply(state.color, state.brightness),
+                      base=(state.color, state.brightness))
+
+    def _tuning(self, group: Group) -> Tuning:
+        return self.settings.tuning_of(group.value) or Tuning()
 
     def _send(self, groups: list[Group], smooth: bool = False) -> None:
         targets = {g: self.target(g) for g in groups}
@@ -305,12 +308,14 @@ class LightingManager:
                 continue
             self._adopt.discard(group)
             if self._differs(reading, self.target(group)):
-                state = self.groups[group]
+                state, tuning = self.groups[group], self._tuning(group)
                 state.power = reading.power
-                if reading.power and reading.color is not None:
-                    state.color = reading.color
+                if reading.power and reading.color is not None and not (
+                        tuning.tone and self._same_color(reading.color, self.target(group).color)):
+                    state.color = untoned(reading.color, tuning.tone)
                 if reading.power and reading.brightness:
-                    state.brightness = uncalibrated(reading.brightness, self.settings.calibration[group.value])
+                    value = rgb_to_hsv(toned(state.color, tuning.tone))[2] if tuning.tone else 100
+                    state.brightness = uncalibrated(reading.brightness, tuning.level * value / 100)
                 changed = True
         if changed:
             self.active_profile = None
@@ -322,14 +327,17 @@ class LightingManager:
             return True
         if not reading.power:
             return False
-        hue, sat, value = rgb_to_hsv(target.color)
+        value = rgb_to_hsv(target.color)[2]
         if reading.brightness is not None and abs(reading.brightness - target.brightness * value / 100) > 1.5:
             return True
-        if reading.color is None:
-            return False
-        r_hue, r_sat, _ = rgb_to_hsv(reading.color)
+        return reading.color is not None and not LightingManager._same_color(reading.color, target.color)
+
+    @staticmethod
+    def _same_color(first: RGB, second: RGB) -> bool:
+        """Compare hue and saturation with a tolerance for device rounding."""
+        (hue, sat, _), (r_hue, r_sat, _) = rgb_to_hsv(first), rgb_to_hsv(second)
         hue_gap = abs((r_hue - hue + 180) % 360 - 180)
-        return abs(r_sat - sat) > 3 or (min(sat, r_sat) > 5 and hue_gap > 4)
+        return abs(r_sat - sat) <= 3 and (min(sat, r_sat) <= 5 or hue_gap <= 4)
 
     # -- schedule ------------------------------------------------------------------
     async def _schedule_loop(self) -> None:

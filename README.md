@@ -57,6 +57,9 @@ Use `-Python C:\path\python.exe` if the `py` launcher is missing. Keep the proje
 - **Linked** (chain icon) means the group receives every *future* global change. Changing the global brightness keeps
   individual colours. Linking again copies the current global colour and brightness.
 - Changes made in the Tapo mobile app are adopted, not overwritten.
+- Tuning: expand a group in the panel, pick the whole group, a device or a zone (e.g. a fan header) and set *Světlost*
+  (black - white) and *Jas*. It is applied on top of the shared colour and brightness and is not part of profiles.
+  On an LED, moving towards black has the same effect as lowering the brightness.
 - `Direct` mode is used for live control. Brightness is computed from the unscaled base colour every time.
 - After sleep, lock or shutdown blackout the intended state is still stored, so it can be restored.
 - Data: `%LOCALAPPDATA%\LumiControl\` (`settings.json`, `profiles.json`, `state.json`, optional rotating log).

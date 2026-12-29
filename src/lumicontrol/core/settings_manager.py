@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .color import parse_hex
-from .lighting_state import Group, is_percent
+from .lighting_state import Group, Tuning, is_percent
 from .storage import load_or_none, write_json
 
 STARTUP_POLICIES = ("keep", "last", "profile", "off")
@@ -53,7 +53,7 @@ class Settings:
     # Windows Dynamic Lighting
     dynamic_lighting_enabled: bool = False
     # Lighting
-    calibration: dict[str, int] = field(default_factory=lambda: {g.value: 100 for g in Group})
+    tuning: dict[str, dict[str, int]] = field(default_factory=dict)  # group/device/zone key -> {"tone", "level"}
     transition_ms: int = 0
     favorites: list[str] = field(default_factory=list)
     recent: list[str] = field(default_factory=list)
@@ -92,7 +92,9 @@ class Settings:
                 value = value[:500]
             if _valid(item.name, value):
                 setattr(result, item.name, value)
-        result.calibration = {g: _int(result.calibration.get(g), 1, 100, 100) for g in groups}
+        if "tuning" not in raw and isinstance(raw.get("calibration"), dict):     # settings from 1.0
+            result.tuning = {g: {"level": v} for g, v in raw["calibration"].items() if g in groups}
+        result.tuning = {k: _tuning(v) for k, v in result.tuning.items() if isinstance(k, str) and isinstance(v, dict)}
         policies = _default_policies()
         policies.update({k: v for k, v in result.startup_policy.items() if k in groups and v in STARTUP_POLICIES})
         result.startup_policy = policies
@@ -113,6 +115,18 @@ class Settings:
         result.tapo_connection = {k: v for k, v in result.tapo_connection.items()
                                   if k in allowed and isinstance(v, (str, int, bool))}
         return result
+
+    def tuning_of(self, *keys: str | None) -> Tuning | None:
+        """The first tuning found, so pass the most specific key first."""
+        for key in keys:
+            if key and key in self.tuning:
+                return Tuning(**self.tuning[key])
+        return None
+
+    def set_tuning(self, key: str, value: Tuning | None) -> None:
+        """Replace the whole dictionary, because the core thread may be reading it."""
+        others = {k: v for k, v in self.tuning.items() if k != key}
+        self.tuning = others if value is None else {**others, key: asdict(value)}
 
 
 def _valid(name: str, value: Any) -> bool:
@@ -139,8 +153,10 @@ def _is_hex(value: object) -> bool:
         return False
 
 
-def _int(value: object, low: int, high: int, default: int) -> int:
-    return value if is_percent(value) and low <= value <= high else default  # type: ignore[operator]
+def _tuning(raw: dict) -> dict[str, int]:
+    tone, level = raw.get("tone"), raw.get("level")
+    good_tone = isinstance(tone, int) and not isinstance(tone, bool) and -90 <= tone <= 90
+    return {"tone": tone if good_tone else 0, "level": level if is_percent(level) and level >= 1 else 100}
 
 
 def _strings(raw: dict) -> dict[str, str]:

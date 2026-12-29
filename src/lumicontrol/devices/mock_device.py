@@ -4,7 +4,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Mapping
 
-from ..core.color import RGB, WHITE
+from ..core.color import RGB, WHITE, hsv_to_rgb, rgb_to_hsv
 from ..core.lighting_state import Capabilities, DeviceInfo, Group, Reading, Target, ZoneInfo
 from .base_device import Adapter, DeviceError
 
@@ -43,7 +43,11 @@ class MockAdapter(Adapter):
         self.applied.append(dict(targets))
         for group, target in targets.items():
             if target.lit:
-                self.state[group] = Reading(True, target.color, target.brightness)
+                color, brightness = target.color, target.brightness
+                if not self.reapply_on_reconnect:   # like the real strip: full-value colour, separate brightness
+                    hue, saturation, value = rgb_to_hsv(color)
+                    color, brightness = hsv_to_rgb(hue, saturation), max(1, round(brightness * value / 100))
+                self.state[group] = Reading(True, color, brightness)
             else:
                 self.state[group] = Reading(False, None, None)
 

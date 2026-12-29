@@ -185,8 +185,11 @@ class QuickPanel(QWidget):
         self._content_layout.activate()
         wanted = self._content_layout.sizeHint().height()
         height = min(wanted, screen.availableGeometry().height() - 2 * MARGIN)
-        self.setFixedHeight(height)
-        self.move(popup_position(screen.geometry(), screen.availableGeometry(), anchor, self.width(), height))
+        # The scroll bar takes space from the content, so the window grows instead of cutting the right edge.
+        bar = self._scroll.verticalScrollBar().sizeHint().width() if height < wanted else 0
+        width = max(WIDTH, self._content.minimumSizeHint().width()) + bar
+        self.setFixedSize(width, height)
+        self.move(popup_position(screen.geometry(), screen.availableGeometry(), anchor, width, height))
 
     # -- actions ------------------------------------------------------------------------
     def _open_settings(self, page: str) -> None:

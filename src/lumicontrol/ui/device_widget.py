@@ -1,15 +1,15 @@
 """Expandable card controlling one device group."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtWidgets import QComboBox, QPushButton, QVBoxLayout, QWidget
 
 from ..core.color import RGB, parse_hex
-from ..core.lighting_state import GROUP_NAMES, Connection, Group, Snapshot
+from ..core.lighting_state import GROUP_NAMES, Connection, Group, Snapshot, Tuning
 from .color_picker import ColorPicker, SwatchRow
 from .controller import Controller
 from .styles import current, visible_accent
-from .widgets import Card, ComboBox, ElidedLabel, IconButton, IconLabel, Slider, StatusDot, Toggle, label, row
+from .widgets import Card, ComboBox, ElidedLabel, IconButton, IconLabel, Slider, StatusDot, Toggle, ToneSlider, label, row
 
 GROUP_ICONS = {Group.PC: "desktop", Group.KEYBOARD: "keyboard", Group.MOUSE: "mouse", Group.TAPO: "strip"}
 STATUS_TEXT = {
@@ -65,10 +65,13 @@ class DeviceCard(Card):
         self.slider.valueChanged.connect(self._brightness_moved)
         details.addLayout(row(self.slider, self._percent))
         self._scope = ComboBox()
-        self._scope.setAccessibleName("Pro které zařízení nebo zónu se barva nastaví")
+        # Long device names must not widen the panel; the open list shows them in full.
+        self._scope.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._scope.setMinimumContentsLength(8)
+        self._scope.setAccessibleName("Pro které zařízení nebo zónu se barva a doladění nastaví")
         self._scope.currentIndexChanged.connect(lambda _i: self._show_color())
         self._reset = QPushButton("Zrušit vlastní")
-        self._reset.setToolTip("Zařízení se vrátí k barvě celé skupiny.")
+        self._reset.setToolTip("Zruší vlastní barvu a doladění vybrané položky.")
         self._reset.clicked.connect(self._reset_override)
         scope = row(self._scope, self._reset)
         scope.setStretch(0, 1)
@@ -80,6 +83,22 @@ class DeviceCard(Card):
         colors = row(self._swatches, self._more, spacing=2)
         colors.setStretch(0, 1)
         details.addLayout(colors)
+        hint = label("Doladění zůstane i při změně společné barvy a jasu.", "muted", wrap=True)
+        details.addWidget(hint)
+        self.tone, self._tone_text = ToneSlider(f"{name}: světlost, od černé po bílou"), label("", "value")
+        self.level, self._level_text = Slider(f"{name}: jas doladění"), label("", "value")
+        self.level.setRange(1, 100)
+        self.tone.setToolTip("Doleva do černé, doprava do bílé. Dvojklik vrátí původní barvu.")
+        self.level.setToolTip("Kolik procent zvoleného jasu má zařízení použít.")
+        for title, slider, text in (("Světlost", self.tone, self._tone_text), ("Jas", self.level, self._level_text)):
+            caption = label(title)
+            caption.setFixedWidth(58)
+            text.setMinimumWidth(46)
+            text.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            slider.valueChanged.connect(self._tuning_moved)
+            details.addLayout(row(caption, slider, text))
+        self._save_timer = QTimer(self, singleShot=True, interval=600)
+        self._save_timer.timeout.connect(controller.manager.settings_manager.save)
         self._picker: ColorPicker | None = None
         self._details_layout = details
         self.body.addWidget(self._details)
@@ -126,8 +145,22 @@ class DeviceCard(Card):
         else:
             self._controller.do(manager.set_group, self._group, color=color)
 
+    def _tuning_moved(self) -> None:
+        tuning = Tuning(self.tone.value(), self.level.value())
+        key = self._scope.currentData() or self._group.value
+        self._controller.settings.set_tuning(key, tuning)
+        self._show_tuning_text(tuning)
+        self._reset.setVisible(True)
+        self._controller.do(self._controller.manager.resend, [self._group])
+        self._save_timer.start()
+
+    def _show_tuning_text(self, tuning: Tuning) -> None:
+        self._tone_text.setText(f"{tuning.tone:+d} %" if tuning.tone else "0 %")
+        self._level_text.setText(f"{tuning.level} %")
+
     def _reset_override(self) -> None:
         settings = self._controller.settings
+        settings.set_tuning(self._scope.currentData() or self._group.value, None)
         settings.openrgb_overrides = {k: v for k, v in settings.openrgb_overrides.items()
                                       if k != self._scope.currentData()}
         self._controller.do(self._controller.manager.resend, [self._group])
@@ -176,13 +209,17 @@ class DeviceCard(Card):
             self._devices_key = key
             self._scope.blockSignals(True)
             self._scope.clear()
-            self._scope.addItem("Barva celé skupiny", None)
+            self._scope.addItem("Celá skupina", None)
             for device in openrgb:
                 self._scope.addItem(device.name, device.key)
                 if len(device.zones) > 1:
                     for zone in device.zones:
                         if zone.led_count:
-                            self._scope.addItem(f"   {device.name} – {zone.name}", zone.key)
+                            self._scope.addItem(f"     {zone.name}", zone.key)
+                            self._scope.setItemData(self._scope.count() - 1, f"{device.name} – {zone.name}",
+                                                    Qt.ItemDataRole.ToolTipRole)
+            view = self._scope.view()
+            view.setMinimumWidth(min(420, view.sizeHintForColumn(0) + 24))
             self._scope.blockSignals(False)
         self._scope.setVisible(bool(openrgb))
 
@@ -190,7 +227,16 @@ class DeviceCard(Card):
         key = self._scope.currentData()
         override = self._controller.settings.openrgb_overrides.get(key) if key else None
         color = parse_hex(override) if override else self._controller.snapshot.groups[self._group].color
-        self._reset.setVisible(override is not None)
+        settings, group = self._controller.settings, self._group.value
+        own = settings.tuning_of(key or group)
+        self._reset.setVisible(override is not None or own is not None)
+        # Without its own tuning a zone follows its device and a device its group.
+        tuning = settings.tuning_of(key, key.rsplit("/", 1)[0] if key else None, group) or Tuning()
+        self.tone.set_color(color)
+        self.level.set_accent(visible_accent(color))
+        self.tone.show_value(tuning.tone)
+        self.level.show_value(tuning.level)
+        self._show_tuning_text(Tuning(self.tone.value(), self.level.value()))
         self._swatches.show_color(color)
         if self._picker is not None:
             self._picker.show_color(color)

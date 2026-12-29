@@ -59,6 +59,23 @@ def scale(color: RGB, percent: float) -> RGB:
     return RGB(*(round(channel * factor) for channel in color))
 
 
+def toned(color: RGB, tone: int) -> RGB:
+    """Move a colour towards black (negative tone) or white (positive), in percent."""
+    return scale(color, 100 + tone) if tone < 0 else mix(color, WHITE, tone / 100)
+
+
+def untoned(color: RGB, tone: int) -> RGB:
+    """Base colour for a full-value colour read back from a device tuned by ``tone``.
+
+    Only the white side changes hue-independent saturation; the black side is
+    reported by devices as brightness.
+    """
+    if tone <= 0:
+        return color
+    hue, saturation, value = rgb_to_hsv(color)
+    return hsv_to_rgb(hue, min(100, saturation / (1 - min(tone, 99) / 100)), value)
+
+
 def calibrated(brightness: int, multiplier: int) -> int:
     """Apply a per-device multiplier (percent) to a brightness (percent).
 
@@ -69,7 +86,7 @@ def calibrated(brightness: int, multiplier: int) -> int:
     return min(100, max(1, round(brightness * multiplier / 100)))
 
 
-def uncalibrated(brightness: int, multiplier: int) -> int:
+def uncalibrated(brightness: int, multiplier: float) -> int:
     """Inverse of :func:`calibrated`, used when reading a device back."""
     if brightness <= 0:
         return 0

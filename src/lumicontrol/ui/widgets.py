@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QEasingCurve, QPointF, QPropertyAnimation, QRectF, QSize, Qt, Property, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractButton, QComboBox, QFrame, QHBoxLayout, QLabel, QSizePolicy, QSlider, QToolButton,
                                QVBoxLayout, QWidget)
 
-from ..core.color import RGB, rgb_to_hsv
+from ..core.color import RGB, rgb_to_hsv, toned
 from . import icons
 from .styles import current
 
@@ -94,6 +94,49 @@ class Slider(QSlider):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             painter.setPen(QPen(QColor(theme.text), 1.2))
             painter.drawEllipse(QPointF(x, middle), 11, 11)
+
+
+class ToneSlider(Slider):
+    """Black - unchanged - white. Snaps to the middle; double click resets."""
+
+    LIMIT = 90
+
+    def __init__(self, name: str, parent: QWidget | None = None) -> None:
+        super().__init__(name, parent)
+        self.setRange(-self.LIMIT, self.LIMIT)
+        self._color = QColor(255, 255, 255)
+
+    def set_color(self, color: RGB) -> None:
+        self._color = QColor(*color)
+        self.update()
+
+    def _value_at(self, x: float) -> int:
+        span = max(1, self.width() - 20)
+        value = round((min(max((x - 10) / span, 0), 1) * 2 - 1) * self.LIMIT)
+        return 0 if abs(value) <= 4 else value
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        self.setValue(0)
+        event.accept()
+
+    def paintEvent(self, _event) -> None:
+        theme, painter = current(), QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        middle, center = self.height() / 2, self.width() / 2
+        x = 10 + (self.width() - 20) * (self.value() + self.LIMIT) / (2 * self.LIMIT)
+        track = QLinearGradient(4, 0, self.width() - 4, 0)
+        for stop, color in ((0, QColor("#000000")), (.5, self._color), (1, QColor("#FFFFFF"))):
+            track.setColorAt(stop, color)
+        painter.setPen(QPen(QColor(theme.muted), .8))
+        painter.setBrush(track)
+        painter.drawRoundedRect(QRectF(4, middle - 3.5, self.width() - 8, 7), 3.5, 3.5)
+        painter.drawLine(QPointF(center, middle - 9), QPointF(center, middle - 5))
+        painter.setBrush(QColor("#454850" if theme.dark else "#FFFFFF"))
+        painter.setPen(QPen(QColor(theme.text if self.hasFocus() else theme.muted), 1.2))
+        painter.drawEllipse(QPointF(x, middle), 9, 9)
+        painter.setPen(QPen(QColor(theme.muted), .8))
+        painter.setBrush(QColor(*toned(RGB(*self._color.getRgb()[:3]), self.value())))
+        painter.drawEllipse(QPointF(x, middle), 5.5, 5.5)
 
 
 class Toggle(QAbstractButton):

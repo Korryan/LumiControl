@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTime, QTimer, Signal
@@ -11,7 +12,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QFileDialog
                                QSpinBox, QStackedWidget, QTimeEdit, QVBoxLayout, QWidget)
 
 from .. import __version__
-from ..core.lighting_state import GROUP_NAMES, Connection, DeviceInfo, Group, Snapshot, Support
+from ..core.lighting_state import GROUP_NAMES, Connection, DeviceInfo, Group, Snapshot, Support, Tuning
 from ..core.settings_manager import valid_host
 from ..core.storage import data_dir
 from ..services import startup_manager
@@ -512,19 +513,23 @@ class SettingsWindow(QWidget):
 
     # -- lighting --------------------------------------------------------------------------------------
     def _build_lighting(self, title: str) -> Page:
-        page = Page(title, "Stejné procento může na každém zařízení svítit jinak silně. Násobič to vyrovná.")
+        page = Page(title, "Stejné procento může na každém zařízení svítit jinak silně. Násobič to vyrovná. "
+                    "Světlost a jednotlivá zařízení (například ventilátory) doladíte v panelu po rozbalení skupiny.")
+        self._levels = {}
         for group in Group:
             slider, value = Slider(f"Násobič jasu: {GROUP_NAMES[group]}"), label("", "value")
             slider.setRange(1, 100)
             slider.wheel_enabled = False      # the wheel scrolls the page here
             slider.setFixedWidth(240)
-            slider.setValue(self._settings.calibration[group.value])
+            slider.setValue((self._settings.tuning_of(group.value) or Tuning()).level)
+            self._levels[group] = slider, value
             value.setFixedWidth(46)
             value.setText(f"{slider.value()} %")
 
             def changed(number: int, g: Group = group, text=value) -> None:
                 text.setText(f"{number} %")
-                self._settings.calibration = {**self._settings.calibration, g.value: number}
+                tuning = self._settings.tuning_of(g.value) or Tuning()
+                self._settings.set_tuning(g.value, replace(tuning, level=number))
                 self._controller.do(self._controller.manager.resend, [g])
                 self._save_timer.start()
             slider.valueChanged.connect(changed)
@@ -770,6 +775,9 @@ class SettingsWindow(QWidget):
             names = ", ".join(d.name for d in status.devices)
             message = status.message or STATUS_TEXT[status.connection]
             text.setText(f"{message}: {names}" if status.connection is Connection.CONNECTED and names else message)
+        for group, (slider, value) in self._levels.items():     # may have been changed in the panel
+            slider.show_value((self._settings.tuning_of(group.value) or Tuning()).level)
+            value.setText(f"{slider.value()} %")
         self._fill_timeline()
         key = tuple(d.key for d in self._devices()) + tuple(d.zones for d in self._devices())
         if key != self._devices_key or self._usb is None:

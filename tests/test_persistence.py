@@ -25,7 +25,10 @@ def test_invalid_settings_fall_back():
         "favorites": ["#FF0000", "nope", 3], "unknown": 1, "tapo_connection": {"credentials": "x", "https": True}})
     assert settings.theme == "dark" and settings.openrgb_port == 6742 and settings.openrgb_host == "127.0.0.1"
     assert settings.tapo_poll_seconds == 20 and settings.autostart is False
-    assert settings.calibration["pc"] == 100 and settings.calibration["tapo"] == 50 and "evil" not in settings.calibration
+    # the brightness multiplier of version 1.0 is carried over
+    assert settings.tuning == {"pc": {"tone": 0, "level": 100}, "tapo": {"tone": 0, "level": 50}}
+    bad = Settings.from_dict({"tuning": {"a": {"tone": 500, "level": 0}, "b": 3, "c": {"tone": -20, "level": 40}}})
+    assert bad.tuning == {"a": {"tone": 0, "level": 100}, "c": {"tone": -20, "level": 40}}
     assert settings.startup_policy["pc"] == "last" and settings.startup_policy["tapo"] == "off"
     assert settings.schedule == [{"time": "06:30", "profile": "b"}]
     assert settings.favorites == ["#FF0000"]

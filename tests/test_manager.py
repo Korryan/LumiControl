@@ -2,11 +2,12 @@ import asyncio
 import json
 from datetime import datetime
 
+import pytest
 from conftest import until
 
-from lumicontrol.core.color import RGB, WHITE
+from lumicontrol.core.color import RGB, WHITE, hsv_to_rgb
 from lumicontrol.core.lighting_manager import due_profile
-from lumicontrol.core.lighting_state import Connection, Group
+from lumicontrol.core.lighting_state import Connection, Group, Tuning
 
 RED, BLUE = RGB(255, 0, 0), RGB(0, 0, 255)
 
@@ -82,11 +83,47 @@ async def test_brightness_never_accumulates(manager):
 
 
 async def test_calibration_is_applied(manager):
-    manager.settings.calibration["pc"] = 70
+    manager.settings.set_tuning("pc", Tuning(level=70))
     manager.set_global_brightness(100)
     await settle(manager)
     assert shown(manager, Group.PC).brightness == 70
     assert shown(manager, Group.TAPO).brightness == 100
+
+
+async def test_tone_keeps_shared_color(manager):
+    """Devices share a colour, but each one is lightened or darkened on its own."""
+    manager.settings.set_tuning("pc", Tuning(tone=-50))
+    manager.settings.set_tuning("keyboard", Tuning(tone=50, level=40))
+    manager.set_global_color(RED)
+    manager.set_global_brightness(100)
+    await settle(manager)
+    assert shown(manager, Group.PC).color == RGB(128, 0, 0)
+    assert shown(manager, Group.KEYBOARD).color == RGB(255, 128, 128) and shown(manager, Group.KEYBOARD).brightness == 40
+    assert shown(manager, Group.MOUSE).color == RED
+    assert all(state.color == RED and state.brightness == 100 for state in manager.groups.values())
+
+
+@pytest.mark.parametrize("tone", [-60, 0, 50])
+async def test_tuned_strip_is_read_back_without_drift(manager, monkeypatch, tone):
+    from lumicontrol.core import lighting_manager
+    from lumicontrol.core.color import rgb_to_hsv
+    monkeypatch.setattr(lighting_manager, "EXTERNAL_GRACE", 0)
+    manager.settings.set_tuning("tapo", Tuning(tone=tone, level=50))
+    manager.set_global_color(RGB(255, 120, 20))
+    manager.set_global_brightness(80)
+    await settle(manager)
+    strip = adapter(manager, Group.TAPO)
+
+    def report(brightness, color=None):     # a real strip reports full-value colour and separate brightness
+        target = manager.target(Group.TAPO)
+        hue, sat, value = rgb_to_hsv(color or target.color)
+        strip.external_change(Group.TAPO, hsv_to_rgb(hue, sat), max(1, round(brightness(target) * value / 100)))
+    report(lambda t: t.brightness)
+    await asyncio.sleep(0.1)
+    assert (manager.groups[Group.TAPO].color, manager.groups[Group.TAPO].brightness) == (RGB(255, 120, 20), 80)
+    report(lambda t: t.brightness / 2)      # dimmed to a half in the mobile app
+    await until(lambda: abs(manager.groups[Group.TAPO].brightness - 40) <= 2)
+    assert manager.groups[Group.TAPO].color == RGB(255, 120, 20)
 
 
 async def test_dragging_is_coalesced_and_last_value_wins(manager):

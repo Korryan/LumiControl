@@ -7,7 +7,7 @@ import time
 from collections.abc import Callable
 
 from ..devices.base_device import Adapter, AuthenticationFailed, DeviceError, NotConfigured
-from .color import mix
+from .color import BLACK, RGB, mix
 from .lighting_state import Connection, DeviceInfo, Group, Reading, Target
 
 log = logging.getLogger(__name__)
@@ -15,6 +15,20 @@ CONNECT_TIMEOUT = 25.0
 OPERATION_TIMEOUT = 12.0
 STABLE_AFTER = 10.0          # a session this long resets the retry backoff
 TRANSITION_STEP = 0.04
+
+
+def _between(start: Target, end: Target, progress: float) -> Target:
+    """One frame of a fade, including the base for individually tuned devices."""
+    (color_a, level_a), (color_b, level_b) = _base(start), _base(end)
+    color = color_b if not level_a else color_a if not level_b else mix(color_a, color_b, progress)
+    return Target(True, mix(start.scaled, end.scaled, progress), 100,
+                  base=(color, round(level_a + (level_b - level_a) * progress)))
+
+
+def _base(target: Target) -> tuple[RGB, int]:
+    if not target.lit:
+        return BLACK, 0
+    return target.base or (target.color, target.brightness)
 
 
 class _Restart(Exception):
@@ -184,13 +198,13 @@ class AdapterRuntime:
         self._on_applied(self, set(targets))
 
     async def _transition(self, targets: dict[Group, Target], duration_ms: int) -> None:
-        moving = {g: (self._last[g].scaled, t.scaled) for g, t in targets.items()
+        moving = {g: (self._last[g], t) for g, t in targets.items()
                   if g in self._last and self._last[g].scaled != t.scaled}
         if not moving:
             return
         start, duration = time.monotonic(), duration_ms / 1000
         while not self._pending and (progress := (time.monotonic() - start) / duration) < 1:
-            frame = {g: Target(True, mix(a, b, progress), 100) for g, (a, b) in moving.items()}
+            frame = {g: _between(a, b, progress) for g, (a, b) in moving.items()}
             async with self._lock:
                 await asyncio.wait_for(self.adapter.apply(frame), OPERATION_TIMEOUT)
             await asyncio.sleep(TRANSITION_STEP)

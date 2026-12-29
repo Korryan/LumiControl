@@ -148,6 +148,24 @@ def test_panel_drives_core(app):
         spin(lambda: not controller.snapshot.groups[Group.MOUSE].power)
         panel._master.click()
         spin(lambda: not controller.snapshot.any_on)
+        # nothing is cut off at the right edge, even with long device names
+        card = panel.cards[Group.PC]
+        card.toggle_details()
+        card._scope.addItem("ASUS PRIME B660M-A WIFI D4 with a very long product name", "x")
+        app.processEvents()
+        panel._fit()
+        app.processEvents()
+        assert panel._content.minimumSizeHint().width() <= panel._scroll.viewport().width()
+        # tuning of one zone is stored under its key and can be reset
+        card._scope.setCurrentIndex(card._scope.findData("mock-board/1"))
+        card.tone.setValue(-30)
+        assert controller.settings.tuning == {"mock-board/1": {"tone": -30, "level": 100}}
+        card._scope.setCurrentIndex(0)
+        assert card.tone.value() == 0
+        card._scope.setCurrentIndex(card._scope.findData("mock-board/1"))
+        assert card.tone.value() == -30
+        card._reset_override()
+        assert controller.settings.tuning == {} and card.tone.value() == 0
         window = SettingsWindow(controller)
         for key, _t, _i in SettingsWindow.PAGES:
             window.open_page(key)

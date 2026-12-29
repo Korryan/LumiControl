@@ -26,8 +26,8 @@ from typing import Any
 from openrgb import OpenRGBClient
 from openrgb.utils import DeviceType, ModeColors, ModeFlags, RGBColor
 
-from ..core.color import RGB, hsv_to_rgb, parse_hex, rgb_to_hsv, scale
-from ..core.lighting_state import Capabilities, DeviceInfo, Group, Reading, Support, Target, ZoneInfo
+from ..core.color import BLACK, RGB, hsv_to_rgb, parse_hex, rgb_to_hsv, scale
+from ..core.lighting_state import Capabilities, DeviceInfo, Group, Reading, Support, Target, Tuning, ZoneInfo
 from ..core.settings_manager import Settings
 from .base_device import Adapter, DeviceError, NotConfigured
 
@@ -172,13 +172,15 @@ class OpenRGBAdapter(Adapter):
             return
         if mode.color_mode not in (ModeColors.PER_LED, ModeColors.MODE_SPECIFIC):
             if target.lit:                      # effect chosen by the user, e.g. Rainbow
-                self._enter_mode(device, mode, target.brightness)
+                own = settings.tuning_of(key)
+                level = own.apply(*target.base)[1] if own and target.base else target.brightness
+                self._enter_mode(device, mode, level)
                 return
             mode = color_mode_of(device)        # effects cannot be black, so use a colour mode
             if mode is None:
                 return
         if mode.color_mode is ModeColors.MODE_SPECIFIC:
-            color = _pack(self._resolve(key, None, target, settings))
+            color = _pack(self._resolve(key, None, group_of(device.type), target, settings))
             if device.active_mode != mode.id or mode.colors != [color] * len(mode.colors or [1]):
                 mode.colors = [color] * max(1, mode.colors_min or 1)
                 self._enter_mode(device, mode, 100, force=True)
@@ -188,15 +190,20 @@ class OpenRGBAdapter(Adapter):
             zone_key = f"{key}/{zone.id}"
             if zone_key in settings.openrgb_disabled or not zone.leds:
                 continue
-            zone.set_color(_pack(self._resolve(key, zone_key, target, settings)), fast=True)
+            zone.set_color(_pack(self._resolve(key, zone_key, group_of(device.type), target, settings)), fast=True)
 
     @staticmethod
-    def _resolve(key: str, zone_key: str | None, target: Target, settings: Settings) -> RGB:
-        """Final colour for a zone: zone override, device override, group colour."""
+    def _resolve(key: str, zone_key: str | None, group: Group, target: Target, settings: Settings) -> RGB:
+        """Final colour for a zone. Colour and tuning each come from the zone, else the device, else the group."""
+        if not target.power or not target.brightness:
+            return BLACK
         override = settings.openrgb_overrides.get(zone_key or "") or settings.openrgb_overrides.get(key)
-        if override and target.power and target.brightness:
-            return scale(parse_hex(override), target.brightness)
-        return target.scaled
+        own = settings.tuning_of(zone_key, key)
+        if not override and own is None:
+            return target.scaled
+        color, brightness = target.base or (target.color, target.brightness)
+        tuning = own or (settings.tuning_of(group.value) if target.base else None) or Tuning()
+        return scale(*tuning.apply(parse_hex(override) if override else color, brightness))
 
     @staticmethod
     def _enter_mode(device: Any, mode: Any, brightness: int, force: bool = False) -> None:
@@ -223,7 +230,7 @@ class OpenRGBAdapter(Adapter):
         mode = save_mode_of(device)
         if mode is None:
             raise DeviceError("OpenRGB u tohoto zařízení nehlásí podporu uložení do paměti.")
-        color = _pack(target.scaled)
+        color = _pack(self._resolve(device_key, None, group_of(device.type), target, self._settings()))
         if mode.color_mode is ModeColors.MODE_SPECIFIC:
             mode.colors = [color] * max(1, mode.colors_min or 1)
             device.set_mode(mode, save=True)
