@@ -1,0 +1,196 @@
+"""Expandable card controlling one device group."""
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QPushButton, QVBoxLayout, QWidget
+
+from ..core.color import RGB, parse_hex
+from ..core.lighting_state import GROUP_NAMES, Connection, Group, Snapshot
+from .color_picker import ColorPicker, SwatchRow
+from .controller import Controller
+from .styles import current, visible_accent
+from .widgets import Card, ComboBox, ElidedLabel, IconButton, IconLabel, Slider, StatusDot, Toggle, label, row
+
+GROUP_ICONS = {Group.PC: "desktop", Group.KEYBOARD: "keyboard", Group.MOUSE: "mouse", Group.TAPO: "strip"}
+STATUS_TEXT = {
+    Connection.CONNECTED: "Připojeno", Connection.CONNECTING: "Připojování…", Connection.DISCONNECTED: "Odpojeno",
+    Connection.AUTH_FAILED: "Vyžaduje přihlášení", Connection.DISABLED: "Nedostupné", Connection.ERROR: "Chyba",
+}
+
+
+def status_color(connection: Connection) -> str:
+    theme = current()
+    return {Connection.CONNECTED: theme.ok, Connection.CONNECTING: theme.warn, Connection.DISCONNECTED: theme.error,
+            Connection.AUTH_FAILED: theme.warn, Connection.ERROR: theme.error}.get(connection, theme.track)
+
+
+class DeviceCard(Card):
+    resized = Signal()
+    help_requested = Signal(object)
+
+    def __init__(self, controller: Controller, group: Group, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._controller, self._group = controller, group
+        self._expanded = False
+        name = GROUP_NAMES[group]
+        self.body.setContentsMargins(12, 7, 8, 7)
+        self._icon = IconLabel(GROUP_ICONS[group], 22)
+        self._dot, self._status = StatusDot(), ElidedLabel()
+        self._status.setObjectName("muted")
+        texts = QVBoxLayout()
+        texts.setSpacing(0)
+        texts.addWidget(label(name, "value"))
+        texts.addLayout(row(self._dot, self._status, spacing=5))
+        self._link = IconButton("link", "", 30)
+        self._link.clicked.connect(self._toggle_link)
+        self.power = Toggle(f"{name}: zapnuto")
+        self.power.toggled.connect(lambda on: controller.do(controller.manager.set_group, group, power=on))
+        self._expand = IconButton("chevron_down", f"{name}: podrobnosti", 30)
+        self._expand.clicked.connect(self.toggle_details)
+        head = row(self._icon, 4, spacing=6)
+        head.addLayout(texts, 1)
+        for widget in (self._link, self.power, self._expand):
+            head.addWidget(widget)
+        self.body.addLayout(head)
+
+        self._details = QWidget()
+        self._details.hide()
+        details = QVBoxLayout(self._details)
+        details.setContentsMargins(0, 2, 4, 4)
+        details.setSpacing(8)
+        self.slider = Slider(f"{name}: jas")
+        self._percent = label("", "value")
+        self._percent.setMinimumWidth(42)
+        self._percent.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.slider.valueChanged.connect(self._brightness_moved)
+        details.addLayout(row(self.slider, self._percent))
+        self._scope = ComboBox()
+        self._scope.setAccessibleName("Pro které zařízení nebo zónu se barva nastaví")
+        self._scope.currentIndexChanged.connect(lambda _i: self._show_color())
+        self._reset = QPushButton("Zrušit vlastní")
+        self._reset.setToolTip("Zařízení se vrátí k barvě celé skupiny.")
+        self._reset.clicked.connect(self._reset_override)
+        scope = row(self._scope, self._reset)
+        scope.setStretch(0, 1)
+        details.addLayout(scope)
+        self._swatches = SwatchRow()
+        self._swatches.picked.connect(self._set_color)
+        self._more = IconButton("palette", "Barevné kolo", 30)
+        self._more.clicked.connect(self._toggle_picker)
+        colors = row(self._swatches, self._more, spacing=2)
+        colors.setStretch(0, 1)
+        details.addLayout(colors)
+        self._picker: ColorPicker | None = None
+        self._details_layout = details
+        self.body.addWidget(self._details)
+        self._devices_key: tuple = ()
+
+    # -- layout ---------------------------------------------------------------
+    def toggle_details(self) -> None:
+        if self._controller.snapshot.status[self._group].connection is Connection.DISABLED:
+            self.help_requested.emit(self._group)
+            return
+        self._expanded = not self._expanded
+        self._details.setVisible(self._expanded)
+        self._expand.set_icon("chevron_up" if self._expanded else "chevron_down")
+        self.resized.emit()
+
+    def _toggle_picker(self) -> None:
+        if self._picker is None:        # created on first use to keep startup fast
+            self._picker = ColorPicker(self._controller.manager.settings_manager)
+            self._picker.hide()
+            self._picker.changed.connect(self._set_color)
+            self._details_layout.addWidget(self._picker)
+        self._picker.setVisible(self._picker.isHidden())
+        self._picker.refresh()
+        self._show_color()
+        self.resized.emit()
+
+    # -- actions -----------------------------------------------------------------
+    def _toggle_link(self) -> None:
+        linked = not self._controller.snapshot.groups[self._group].linked
+        self._controller.do(self._controller.manager.set_linked, self._group, linked)
+
+    def _brightness_moved(self, value: int) -> None:
+        self._percent.setText(f"{value} %")
+        self._controller.do(self._controller.manager.set_group, self._group, brightness=value)
+
+    def _set_color(self, color: RGB) -> None:
+        key = self._scope.currentData()
+        manager = self._controller.manager
+        if key:
+            settings = self._controller.settings
+            settings.openrgb_overrides = {**settings.openrgb_overrides, key: color.hex}
+            self._controller.do(manager.resend, [self._group])
+            self._save_overrides()
+        else:
+            self._controller.do(manager.set_group, self._group, color=color)
+
+    def _reset_override(self) -> None:
+        settings = self._controller.settings
+        settings.openrgb_overrides = {k: v for k, v in settings.openrgb_overrides.items()
+                                      if k != self._scope.currentData()}
+        self._controller.do(self._controller.manager.resend, [self._group])
+        self._save_overrides()
+
+    def _save_overrides(self) -> None:
+        dragging = self._picker is not None and self._picker.wheel.dragging
+        if not dragging:
+            self._controller.manager.settings_manager.save()
+        self._show_color()
+
+    # -- state ----------------------------------------------------------------------
+    def show_snapshot(self, snapshot: Snapshot) -> None:
+        state, status = snapshot.groups[self._group], snapshot.status[self._group]
+        usable = status.connection is not Connection.DISABLED
+        accent = visible_accent(state.color)
+        self._icon.set_color(accent if usable and state.power else None)
+        text = status.message or STATUS_TEXT[status.connection]
+        if status.connection is Connection.CONNECTED:
+            text = status.devices[0].name if len(status.devices) == 1 else f"Připojeno, zařízení: {len(status.devices)}"
+        self._status.set_full_text(text)
+        self._dot.set_color(status_color(status.connection))
+        self._link.set_icon("link" if state.linked else "unlink",
+                            "Řídí se společným nastavením" if state.linked else "Má vlastní nastavení",
+                            None if state.linked else visible_accent(RGB(150, 150, 150)))
+        for widget in (self._link, self.power):
+            widget.setVisible(usable)
+        self._expand.set_icon("info" if not usable else "chevron_up" if self._expanded else "chevron_down",
+                              "Jak zařízení zprovoznit" if not usable else "Podrobnosti")
+        if not usable and self._expanded:
+            self._expanded = False
+            self._details.hide()
+            self.resized.emit()
+        self.power.show_value(state.power)
+        self.power.set_accent(accent)
+        self.slider.set_accent(accent)
+        self.slider.show_value(state.brightness)
+        self._percent.setText(f"{self.slider.value()} %")
+        self._fill_scope(status.devices)
+        self._show_color()
+
+    def _fill_scope(self, devices) -> None:
+        openrgb = [d for d in devices if d.integration == "OpenRGB SDK" or d.integration == "Simulace" and d.zones]
+        key = tuple((d.key, d.name, d.zones) for d in openrgb)
+        if key != self._devices_key or not self._scope.count():
+            self._devices_key = key
+            self._scope.blockSignals(True)
+            self._scope.clear()
+            self._scope.addItem("Barva celé skupiny", None)
+            for device in openrgb:
+                self._scope.addItem(device.name, device.key)
+                if len(device.zones) > 1:
+                    for zone in device.zones:
+                        if zone.led_count:
+                            self._scope.addItem(f"   {device.name} – {zone.name}", zone.key)
+            self._scope.blockSignals(False)
+        self._scope.setVisible(bool(openrgb))
+
+    def _show_color(self) -> None:
+        key = self._scope.currentData()
+        override = self._controller.settings.openrgb_overrides.get(key) if key else None
+        color = parse_hex(override) if override else self._controller.snapshot.groups[self._group].color
+        self._reset.setVisible(override is not None)
+        self._swatches.show_color(color)
+        if self._picker is not None:
+            self._picker.show_color(color)

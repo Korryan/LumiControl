@@ -1,0 +1,36 @@
+# Runtime dependencies, pinned for reproducible builds (Python 3.12, Windows 11 x64)
+PySide6_Essentials==6.12.1
+shiboken6==6.12.1
+openrgb-python==0.3.8
+python-kasa==0.13.0
+keyring==25.7.0
+winrt-runtime==4.2.1
+winrt-Windows.Devices.Enumeration==4!10.0.28000.3231
+winrt-Windows.Devices.Lights==4!10.0.28000.3231
+winrt-Windows.Foundation==4!10.0.28000.3231
+winrt-Windows.Foundation.Collections==4!10.0.28000.3231
+winrt-Windows.Storage.Streams==4!10.0.28000.3231
+winrt-Windows.UI==4!10.0.28000.3231
+# Transitive dependencies
+aiohappyeyeballs==2.7.1
+aiohttp==3.14.5
+aiosignal==1.4.0
+asyncclick==8.4.2.1
+attrs==26.1.0
+cffi==2.1.1
+colorama==0.4.6
+cryptography==51.0.1
+frozenlist==1.8.0
+idna==3.22
+jaraco.classes==3.4.0
+jaraco.context==6.1.2
+jaraco.functools==4.6.0
+mashumaro==3.23
+more-itertools==11.2.1
+multidict==7.3.0
+propcache==0.5.4
+pycparser==3.12
+pywin32-ctypes==0.2.3
+typing_extensions==4.16.0
+tzdata==2026.6
+yarl==1.25.1

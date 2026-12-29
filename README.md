@@ -1,0 +1,97 @@
+# LumiControl
+
+A small Windows 11 tray application that controls PC RGB lighting (through OpenRGB) and a TP-Link Tapo L900 light strip
+(through python-kasa) from one Quick Settings style panel. The user interface is in Czech. Everything runs locally: no
+telemetry, no cloud service, no administrator rights.
+
+## Run it
+
+| What | How |
+|---|---|
+| Packaged application | Start `LumiControl.exe` from the unpacked folder. |
+| From source | `.\run.ps1` (needs Python 3.12) |
+| With simulated devices | `.\run.ps1 -Mock` or `LumiControl.exe --mock`; the panel shows a **SIMULACE** badge |
+
+- Left click on the tray icon opens the panel, right click opens the menu, middle click toggles all lights.
+- Windows 11 hides new tray icons. Drag the bulb out of the `^` overflow area to keep it visible.
+- The executable is not code-signed, so SmartScreen may warn on first start. Do not disable SmartScreen because of it.
+
+## Set up OpenRGB
+
+1. Use OpenRGB 1.0 or newer. For RAM and other SMBus devices it also needs the PawnIO driver and administrator rights (or
+   its own system service); see the OpenRGB documentation.
+2. In OpenRGB select the motherboard and set the number of LEDs of every ARGB header that has fans (**Resize**).
+   LumiControl never resizes zones; a zone with 0 LEDs is reported in *Počítač a OpenRGB*.
+3. Open the **SDK Server** tab and press **Start Server** (127.0.0.1, port 6742).
+4. LumiControl connects by itself within a few seconds.
+5. Do not run Armoury Crate / Aura Sync at the same time; two controllers would fight over the same LEDs.
+
+## Connect the Tapo L900
+
+1. Settings → *LED pásek Tapo* → **Vyhledat v síti**, or type the IP address shown in the Tapo mobile app.
+2. **Přihlásit…** and enter the Tapo account. It is stored only in Windows Credential Manager and is never sent anywhere
+   but to the strip.
+3. If the login is refused although the password is right, check *Third-Party Compatibility* in the Tapo mobile app.
+4. Reserve a fixed IP address for the strip in the router.
+
+## Lights right after power-on
+
+See [docs/STARTUP.md](docs/STARTUP.md). Short version: no Windows program can act before Windows runs, so the colour has
+to be stored in the hardware. For the ASUS controller use *Počítač a OpenRGB* → **Uložit nastavení do paměti zařízení**.
+
+## Build
+
+```powershell
+.\build.ps1
+```
+
+Creates `.venv`, installs the pinned dependencies, runs the tests and writes `dist\LumiControl\LumiControl.exe`.
+Use `-Python C:\path\python.exe` if the `py` launcher is missing. Keep the project in a short path such as
+`C:\dev\LumiControl`; Qt file names can exceed the 260 character limit in deep folders.
+
+## Behaviour worth knowing
+
+- **Linked** (chain icon) means the group receives every *future* global change. Changing the global brightness keeps
+  individual colours. Linking again copies the current global colour and brightness.
+- Changes made in the Tapo mobile app are adopted, not overwritten.
+- `Direct` mode is used for live control. Brightness is computed from the unscaled base colour every time.
+- After sleep, lock or shutdown blackout the intended state is still stored, so it can be restored.
+- Data: `%LOCALAPPDATA%\LumiControl\` (`settings.json`, `profiles.json`, `state.json`, optional rotating log).
+
+## Architecture
+
+```
+main.py -> app.py -> Core thread (asyncio, no Qt)            -> UI thread (Qt)
+                     LightingManager: desired state              tray, quick panel, settings
+                     AdapterRuntime per integration:             reads snapshots, posts commands
+                       reconnect, coalescing, rate limit
+                       OpenRGB | Dynamic Lighting | Tapo | Mock
+```
+
+The core starts before Qt is imported, so lights do not wait for the interface. It is a thread and not a service on
+purpose; the reasons are in [docs/STARTUP.md](docs/STARTUP.md).
+
+## Dependencies and risks
+
+| Package | Purpose | Risk to know about |
+|---|---|---|
+| PySide6-Essentials | GUI, tray | Large but official Qt build (LGPL) |
+| openrgb-python | OpenRGB SDK client | Community project; the SDK protocol is unencrypted and unauthenticated, so keep it on 127.0.0.1 |
+| python-kasa | Local Tapo protocol | Unofficial, reverse engineered; a TP-Link firmware update can break it |
+| keyring, pywin32-ctypes | Windows Credential Manager | Any program running as the same user can read the entry |
+| winrt-* | Windows Dynamic Lighting | Used only when enabled |
+| aiohttp, cryptography and others | Required by python-kasa | Keep updated for security fixes |
+| PyInstaller, pytest (development) | Packaging, tests | Unsigned executables may trigger antivirus heuristics |
+
+Versions are pinned in `requirements.txt`; review and raise them from time to time.
+
+## Known limitations
+
+See [HARDWARE_SUPPORT.md](HARDWARE_SUPPORT.md). No physical device has been tested by the author of this build; use
+[docs/HARDWARE_TEST_CHECKLIST.md](docs/HARDWARE_TEST_CHECKLIST.md).
+
+## Troubleshooting
+
+- `LumiControl.exe --self-check` writes `%LOCALAPPDATA%\LumiControl\self-check.txt` listing whether all bundled
+  libraries load. It does not touch any device.
+- Settings → *Obecné* → **Diagnostický protokol** turns on a rotating log. E-mails, passwords and MAC addresses are removed.
