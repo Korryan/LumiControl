@@ -7,6 +7,7 @@ from fake_openrgb import FakeServer, board, make_device
 from openrgb.utils import DeviceType
 
 from lumicontrol.core.color import RGB
+from lumicontrol.core.effects import Effect
 from lumicontrol.core.lighting_state import Connection, Group, Target, Tuning
 from lumicontrol.core.settings_manager import Settings
 from lumicontrol.devices.base_device import DeviceError, NotConfigured
@@ -112,6 +113,57 @@ async def test_tuned_zone_does_not_flash_during_fade(adapter, server):
     await until(lambda: server.kinds().count(1051) == 3)
     zone = [p[2] for p in server.packets if p[0] == 1051 and p[1] == 0][1]
     assert zone.endswith(bytes((0, 0, 26, 0)) * 3)
+
+
+def leds(packet):
+    return [tuple(packet[i:i + 3]) for i in range(10, len(packet), 4)]
+
+
+async def test_wave_differs_per_led_and_respects_tuning(adapter, server):
+    zones = adapter.infos[0].zones
+    adapter.settings.openrgb_overrides = {zones[0].key: "#0000FF"}
+    adapter.settings.set_tuning(zones[1].key, Tuning(level=50))
+    look = Target(True, RGB(255, 255, 255), 100, base=(RGB(255, 255, 255), 100), effect=Effect("wave", 5))
+    await adapter.apply({Group.PC: look, Group.KEYBOARD: look})
+    await until(lambda: server.kinds().count(1051) == 4)
+    own, wave = [leds(p[2]) for p in server.packets if p[0] == 1051 and p[1] == 0]
+    assert own == [(0, 0, 255)] * 2, "a zone with its own colour stays as it is"
+    assert len(set(wave)) == 3 and all(max(c) in (127, 128) for c in wave)
+    assert len(set(leds(next(p[2] for p in server.packets if p[0] == 1051 and p[1] == 2)))) == 5
+
+
+async def test_animation_never_sets_modes_or_saves(adapter, server):
+    look = Target(True, RGB(255, 0, 0), 100, base=(RGB(255, 0, 0), 100), effect=Effect("cycle", 3))
+    adapter.settings.openrgb_modes = {adapter.infos[0].key: "Static"}       # mode based, must stay still
+    await adapter.apply({Group.PC: look})
+    for _ in range(12):
+        await adapter.animate({Group.PC: look})
+        await asyncio.sleep(0.01)
+    assert server.kinds().count(1101) == 2 and 1102 not in server.kinds()      # one switch per device
+    assert not [p for p in server.packets if p[0] == 1051 and p[1] == 0]
+    assert len([p for p in server.packets if p[0] == 1051 and p[1] == 1]) > 8
+
+
+async def test_slow_openrgb_does_not_build_up_a_queue(adapter, server):
+    server.delay = 0.01
+    look = Target(True, RGB(255, 0, 0), 100, base=(RGB(255, 0, 0), 100), effect=Effect("wave", 3))
+    await adapter.apply({Group.PC: look})
+    for _ in range(20):
+        await adapter.animate({Group.PC: look})
+    server.packets.clear()
+    started = time.monotonic()
+    await adapter.apply({Group.PC: Target(False, RGB(0, 0, 0), 0)})
+    await until(lambda: any(not any(p[2][10:]) for p in server.packets if p[0] == 1051 and p[1] == 1))
+    assert time.monotonic() - started < 0.4
+
+
+def test_led_positions_follow_the_keyboard_layout():
+    from types import SimpleNamespace
+
+    from lumicontrol.devices.openrgb_controller import positions
+    keys = SimpleNamespace(leds=[0] * 4, matrix_map=[[0, None, 1, None], [2, None, None, 3]])
+    assert positions(keys) == [0, .5, 0, .75]
+    assert positions(SimpleNamespace(leds=[0] * 4, matrix_map=None)) == [0, .25, .5, .75]
 
 
 async def test_effect_mode_selected_by_user(adapter, server):

@@ -34,6 +34,8 @@ class Adapter(ABC):
     retry_max: float = 60.0
     supports_transitions: bool = False
     reapply_on_reconnect: bool = True  # False: adopt the device state instead
+    frame_interval: float = 0.07       # fastest useful animation step
+    per_led: bool = False              # True: gets the effect itself instead of single colours
 
     @property
     @abstractmethod
@@ -45,6 +47,10 @@ class Adapter(ABC):
 
     @abstractmethod
     async def apply(self, targets: Mapping[Group, Target]) -> None: ...
+
+    async def animate(self, targets: Mapping[Group, Target]) -> None:
+        """Show the next frame of running effects."""
+        await self.apply(targets)
 
     @abstractmethod
     async def read(self) -> dict[Group, Reading]:
@@ -84,6 +90,10 @@ class DeferredAdapter(Adapter):
     @property
     def poll_interval(self) -> float:  # type: ignore[override]
         return self._inner.poll_interval if self._inner else 20.0
+
+    @property
+    def frame_interval(self) -> float:  # type: ignore[override]
+        return self._inner.frame_interval if self._inner else 1.0
 
     async def connect(self) -> list[DeviceInfo]:
         reason = self._unavailable()

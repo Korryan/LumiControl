@@ -17,6 +17,7 @@ from pathlib import Path
 
 from ..devices.base_device import Adapter, DeviceError
 from .color import RGB, rgb_to_hsv, toned, uncalibrated, untoned
+from .effects import Effect
 from .lighting_state import (Connection, Group, GroupState, GroupStatus, Reading, Snapshot, Target, Tuning)
 from .profile_manager import Profile, ProfileManager
 from .settings_manager import SettingsManager
@@ -71,7 +72,7 @@ class LightingManager:
         self._has_state = isinstance(raw, dict)
         raw = raw if isinstance(raw, dict) else {}
         base = GroupState.from_dict(raw.get("global"))
-        self.color, self.brightness = base.color, base.brightness
+        self.color, self.brightness, self.effect = base.color, base.brightness, base.effect
         groups = raw.get("groups") if isinstance(raw.get("groups"), dict) else {}
         self.groups = {g: GroupState.from_dict(groups.get(g.value)) for g in Group}
         profile = raw.get("last_profile")
@@ -84,7 +85,8 @@ class LightingManager:
             self._save_handle.cancel()
             self._save_handle = None
         write_json(self._state_path, {
-            "global": {"color": self.color.hex, "brightness": self.brightness},
+            "global": {"color": self.color.hex, "brightness": self.brightness,
+                       "effect": self.effect.to_dict() if self.effect else None},
             "groups": {g.value: s.to_dict() for g, s in self.groups.items()},
             "last_profile": self.last_profile,
             "profile_active": self.active_profile is not None,
@@ -110,12 +112,21 @@ class LightingManager:
     # -- user actions -----------------------------------------------------------
     def set_global_color(self, color: RGB) -> None:
         self.color = color
-        self._edit([g for g, s in self.groups.items() if s.linked], color=color)
+        if self.effect and self.effect.own_colors:
+            self.effect = None
+        self._edit(self._linked(), color=color)
+
+    def set_global_effect(self, effect: Effect | None) -> None:
+        self.effect = effect
+        self._edit(self._linked(), effect=effect)
+
+    def _linked(self) -> list[Group]:
+        return [g for g, s in self.groups.items() if s.linked]
 
     def set_global_brightness(self, brightness: int) -> None:
         """Changes brightness only; colours of linked groups are preserved."""
         self.brightness = brightness
-        self._edit([g for g, s in self.groups.items() if s.linked], brightness=brightness)
+        self._edit(self._linked(), brightness=brightness)
 
     def set_group(self, group: Group, **changes: object) -> None:
         self._edit([group], **changes)
@@ -123,7 +134,8 @@ class LightingManager:
     def set_linked(self, group: Group, linked: bool) -> None:
         """Linking adopts the global values; unlinking keeps the current ones."""
         if linked:
-            self._edit([group], linked=True, color=self.color, brightness=self.brightness)
+            self._edit([group], linked=True, color=self.color, brightness=self.brightness,
+                       effect=self.effect)
         else:
             self.groups[group].linked = False
             self._changed()
@@ -144,6 +156,9 @@ class LightingManager:
         self._user_action()
         for group in profile.groups:
             self._load_group(profile, group)
+        if profile.overrides is not None:
+            self.settings.openrgb_overrides = dict(profile.overrides)
+            self._save_settings()
         self._sync_global()
         self.active_profile = self.last_profile = profile.id
         self._send(list(profile.groups), smooth=True)
@@ -157,6 +172,29 @@ class LightingManager:
 
     def capture_groups(self) -> dict[Group, GroupState]:
         return {g: replace(s) for g, s in self.groups.items()}
+
+    def save_to_profile(self, profile_id: str) -> None:
+        """Replace what a profile contains by the current lighting of everything."""
+        profile = self.profiles.get(profile_id)
+        if profile is None:
+            return
+        groups = self.capture_groups()
+        lit = next((s for s in groups.values() if s.power), None)
+        self.profiles.upsert(replace(profile, groups=groups, overrides=dict(self.settings.openrgb_overrides),
+                                     accent=lit.color if lit and not lit.effect else profile.accent))
+        self.active_profile = self.last_profile = profile_id
+        self._changed()
+
+    def overrides_changed(self, group: Group) -> None:
+        self.active_profile = None
+        self._send([group])
+        self._changed()
+
+    def _save_settings(self) -> None:
+        try:
+            self.settings_manager.save()
+        except OSError as error:
+            log.warning("Cannot save settings (%s)", type(error).__name__)
 
     def reconnect(self) -> None:
         for runtime in self.runtimes:
@@ -179,7 +217,7 @@ class LightingManager:
                 if device.key == device_key:
                     if not device.caps.hardware_save:
                         raise DeviceError("Zařízení nehlásí podporu uložení do paměti.")
-                    await runtime.save_to_hardware(device_key, self.target(device.group))
+                    await runtime.save_to_hardware(device_key, replace(self.target(device.group), effect=None))
                     self._send([device.group])
                     return
         raise DeviceError("Zařízení není připojeno.")
@@ -226,8 +264,9 @@ class LightingManager:
     def target(self, group: Group) -> Target:
         state = self.groups[group]
         dark = bool(self._blackouts) and group in self._blackout_groups()
-        return Target(state.power and not dark, *self._tuning(group).apply(state.color, state.brightness),
-                      base=(state.color, state.brightness))
+        tuning = self._tuning(group)
+        return Target(state.power and not dark, *tuning.apply(state.color, state.brightness),
+                      base=(state.color, state.brightness), tuning=tuning, effect=state.effect)
 
     def _tuning(self, group: Group) -> Tuning:
         return self.settings.tuning_of(group.value) or Tuning()
@@ -241,7 +280,10 @@ class LightingManager:
         self._user_action()
         self.active_profile = None
         for group in groups:
-            self.groups[group] = replace(self.groups[group], **changes)
+            state = self.groups[group]
+            if "color" in changes and "effect" not in changes:
+                state = state.with_color(changes["color"])  # type: ignore[arg-type]
+            self.groups[group] = replace(state, **changes)
         self._send(groups)
         self._changed()
 
@@ -254,14 +296,16 @@ class LightingManager:
             self._send(groups)
 
     def _load_group(self, profile: Profile, group: Group) -> None:
-        if group in profile.groups:
-            self.groups[group] = replace(profile.groups[group])
+        """A group that a profile switches off keeps its look for when it is switched on again."""
+        state = profile.groups.get(group)
+        if state is not None:
+            self.groups[group] = replace(state) if state.power else replace(self.groups[group], power=False)
 
     def _sync_global(self) -> None:
         """Make the global controls show what linked groups look like."""
         for state in self.groups.values():
             if state.linked and state.power:
-                self.color, self.brightness = state.color, state.brightness
+                self.color, self.brightness, self.effect = state.color, state.brightness, state.effect
                 return
 
     # -- runtime callbacks -----------------------------------------------------------
@@ -284,11 +328,22 @@ class LightingManager:
             self.groups[group].power = False
         elif profile is not None:
             self._load_group(profile, group)
+            self._load_overrides(profile, runtime, group)
             self._sync_global()
         elif policy != "last" or not self._has_state:
             self._adopt.add(group)      # keep: only read, never write
             return
         runtime.submit({group: self.target(group)})
+
+    def _load_overrides(self, profile: Profile, runtime: AdapterRuntime, group: Group) -> None:
+        """Startup is decided per group, so take only the colours of its own devices."""
+        if profile.overrides is None:
+            return
+        keys = tuple(d.key for d in runtime.devices if d.group is group)
+        ours = lambda k: any(k == key or k.startswith(key + "/") for key in keys)     # noqa: E731
+        self.settings.openrgb_overrides = {
+            **{k: v for k, v in self.settings.openrgb_overrides.items() if not ours(k)},
+            **{k: v for k, v in profile.overrides.items() if ours(k)}}
 
     def _on_applied(self, _runtime: AdapterRuntime, groups: set[Group]) -> None:
         for group in groups - self.timeline.keys():
@@ -306,9 +361,21 @@ class LightingManager:
         for group, reading in readings.items():
             if runtime.adapter.reapply_on_reconnect and group not in self._adopt:
                 continue
+            state = self.groups[group]
+            if state.effect:
+                if group not in self._adopt:
+                    if reading.power != self.target(group).lit:     # switched in the mobile app
+                        state.power = reading.power
+                        if reading.power:
+                            runtime.submit({group: self.target(group)})
+                        else:
+                            runtime.forget(group)
+                        changed = True
+                    continue
+                state.effect, changed = None, True      # the device was left alone at startup
             self._adopt.discard(group)
             if self._differs(reading, self.target(group)):
-                state, tuning = self.groups[group], self._tuning(group)
+                tuning = self._tuning(group)
                 state.power = reading.power
                 if reading.power and reading.color is not None and not (
                         tuning.tone and self._same_color(reading.color, self.target(group).color)):
@@ -354,7 +421,8 @@ class LightingManager:
     # -- notifications ----------------------------------------------------------------
     def snapshot(self) -> Snapshot:
         return Snapshot(self.color, self.brightness, {g: replace(s) for g, s in self.groups.items()},
-                        {g: self._status(g) for g in Group}, self.active_profile, bool(self._blackouts), self.mock)
+                        {g: self._status(g) for g in Group}, self.active_profile, bool(self._blackouts), self.mock,
+                        self.effect)
 
     def _status(self, group: Group) -> GroupStatus:
         candidates = []

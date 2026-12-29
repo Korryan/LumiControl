@@ -124,6 +124,7 @@ def test_panel_drives_core(app):
     from lumicontrol.services.credential_manager import CredentialManager
     from lumicontrol.ui import styles
     from lumicontrol.ui.controller import Controller
+    from lumicontrol.ui.profile_editor import ProfileEditor
     from lumicontrol.ui.quick_panel import QuickPanel
     from lumicontrol.ui.settings_window import SettingsWindow
     core = build_core(True, CredentialManager(), time.monotonic())
@@ -166,6 +167,22 @@ def test_panel_drives_core(app):
         assert card.tone.value() == -30
         card._reset_override()
         assert controller.settings.tuning == {} and card.tone.value() == 0
+        assert panel._effect._speed_row.isHidden() and panel._effect._color_row.isHidden()
+        # effect controls drive the core and the current look can be saved
+        panel._effect.combo.setCurrentIndex(panel._effect.combo.findData("wave"))
+        spin(lambda: controller.snapshot.effect is not None and controller.snapshot.effect.kind == "wave")
+        panel._effect.speed.setValue(80)
+        spin(lambda: controller.snapshot.groups[Group.TAPO].effect.seconds == 9)
+        app.processEvents()
+        assert panel._content.minimumSizeHint().width() <= panel._scroll.viewport().width()
+        custom = controller.profiles.get("custom")
+        assert [a.text() for a in panel._save_menu().actions()][0] == "Do profilu Vlastní"
+        panel._save_to(custom)
+        spin(lambda: controller.snapshot.active_profile == "custom")
+        assert controller.profiles.get("custom").groups[Group.TAPO].effect.seconds == 9
+        editor = ProfileEditor(controller, controller.profiles.get("custom"))
+        editor._accept()
+        assert editor.profile == controller.profiles.get("custom"), "opening and saving changes nothing"
         window = SettingsWindow(controller)
         for key, _t, _i in SettingsWindow.PAGES:
             window.open_page(key)

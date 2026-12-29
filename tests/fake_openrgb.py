@@ -2,6 +2,7 @@
 import socket
 import struct
 import threading
+import time
 
 from openrgb.utils import (ControllerData, DeviceType, LEDData, MetaData, ModeColors, ModeData, ModeFlags, RGBColor,
                            ZoneData, ZoneType)
@@ -33,6 +34,7 @@ class FakeServer:
     def __init__(self, devices, port=0):
         self.devices = devices
         self.packets = []
+        self.delay = 0.0        # time a slow device needs for one update
         self._clients = []
         self._server = socket.create_server(("127.0.0.1", port))
         self.port = self._server.getsockname()[1]
@@ -73,6 +75,8 @@ class FakeServer:
                 elif kind == 150:
                     reply(0, 150, struct.pack("IH", 6, 0))
                 else:
+                    if self.delay:
+                        time.sleep(self.delay)
                     self.packets.append((kind, device, data))
                     if kind in (1101, 1102):
                         self.devices[device].active_mode = struct.unpack("i", data[4:8])[0]

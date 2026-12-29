@@ -75,6 +75,17 @@ class AdapterRuntime:
         self._idle.clear()
         self._wake.set()
 
+    def forget(self, group: Group) -> None:
+        """Stop animating a group that was switched off elsewhere."""
+        self._last.pop(group, None)
+
+    def _animated(self) -> dict[Group, Target]:
+        return {g: t for g, t in self._last.items() if t.effect and t.lit}
+
+    def _rendered(self, targets: dict[Group, Target]) -> dict[Group, Target]:
+        now = time.monotonic()
+        return targets if self.adapter.per_led else {g: t.frame(now) for g, t in targets.items()}
+
     def reconnect(self) -> None:
         self._restart = True
         self._wake.set()
@@ -157,24 +168,41 @@ class AdapterRuntime:
                 return
 
     async def _session(self) -> None:
-        next_poll = time.monotonic()
+        next_poll = next_frame = time.monotonic()
+        shown: dict[Group, Target] = {}
         while True:
             if self._restart:
                 raise _Restart
             self._wake.clear()
             if self._pending:
                 await self._apply_pending()
+                shown = {}
                 await asyncio.sleep(self.adapter.min_interval)
                 continue
             self._idle.set()
-            timeout = next_poll - time.monotonic()
-            if timeout <= 0:
+            animated, now = self._animated(), time.monotonic()
+            frame_due = bool(animated) and now >= next_frame
+            # A light with its own remote control is asked first, so that an
+            # animation never switches it back on.
+            if now >= next_poll or frame_due and not self.adapter.reapply_on_reconnect:
                 async with self._lock:
                     reading = await asyncio.wait_for(self.adapter.read(), OPERATION_TIMEOUT)
                 if not self._pending:
                     self._on_reading(self, reading)
                 next_poll = time.monotonic() + self.adapter.poll_interval
+                if self._pending or not frame_due:
+                    continue
+                animated = self._animated()
+            if frame_due:
+                frame = self._rendered(animated)
+                if self.adapter.per_led or frame != shown:
+                    async with self._lock:
+                        await asyncio.wait_for(self.adapter.animate(frame), OPERATION_TIMEOUT)
+                    shown = frame
+                steps = [t.effect.frame_interval for t in animated.values() if t.effect]
+                next_frame = time.monotonic() + max(self.adapter.frame_interval, min(steps, default=0))
                 continue
+            timeout = (min(next_poll, next_frame) if animated else next_poll) - now
             try:
                 await asyncio.wait_for(self._wake.wait(), timeout)
             except TimeoutError:
@@ -189,7 +217,7 @@ class AdapterRuntime:
                 if self._pending.keys() >= targets.keys():
                     return  # superseded while fading
             async with self._lock:
-                await asyncio.wait_for(self.adapter.apply(targets), OPERATION_TIMEOUT)
+                await asyncio.wait_for(self.adapter.apply(self._rendered(targets)), OPERATION_TIMEOUT)
         except BaseException:
             for group, target in targets.items():   # keep for the next connection
                 self._pending.setdefault(group, target)
@@ -199,7 +227,7 @@ class AdapterRuntime:
 
     async def _transition(self, targets: dict[Group, Target], duration_ms: int) -> None:
         moving = {g: (self._last[g], t) for g, t in targets.items()
-                  if g in self._last and self._last[g].scaled != t.scaled}
+                  if g in self._last and self._last[g].scaled != t.scaled and not (t.effect or self._last[g].effect)}
         if not moving:
             return
         start, duration = time.monotonic(), duration_ms / 1000

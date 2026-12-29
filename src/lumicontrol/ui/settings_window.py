@@ -581,6 +581,10 @@ class SettingsWindow(QWidget):
             card.body.addLayout(row(icon, label(profile.name), None, up, down, edit, delete, spacing=6))
             self._profile_box.addWidget(card)
 
+    def edit_profile(self, profile_id: str | None = None) -> None:
+        """Open the editor from outside; without an id it captures the current lighting."""
+        self._edit_profile(self._controller.profiles.get(profile_id))
+
     def _edit_profile(self, profile) -> None:
         editor = ProfileEditor(self._controller, profile, self)
         if editor.exec():

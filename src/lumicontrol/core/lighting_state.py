@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 
 from .color import BLACK, RGB, WHITE, calibrated, parse_hex, scale, toned
+from .effects import Effect
 
 
 class Group(str, Enum):
@@ -84,10 +85,15 @@ class GroupState:
     color: RGB = WHITE
     brightness: int = 100
     linked: bool = True
+    effect: Effect | None = None
 
     def to_dict(self) -> dict:
-        return {"power": self.power, "color": self.color.hex,
-                "brightness": self.brightness, "linked": self.linked}
+        result = {"power": self.power, "color": self.color.hex, "brightness": self.brightness, "linked": self.linked}
+        return {**result, "effect": self.effect.to_dict()} if self.effect else result
+
+    def with_color(self, color: RGB) -> "GroupState":
+        """Choosing a colour ends effects that run through colours of their own."""
+        return replace(self, color=color, effect=None if self.effect and self.effect.own_colors else self.effect)
 
     @classmethod
     def from_dict(cls, raw: object, default: "GroupState | None" = None) -> "GroupState":
@@ -101,6 +107,7 @@ class GroupState:
             state.linked = raw["linked"]
         if is_percent(raw.get("brightness")):
             state.brightness = raw["brightness"]
+        state.effect = Effect.from_dict(raw.get("effect"))
         try:
             state.color = parse_hex(raw.get("color", ""))
         except ValueError:
@@ -131,10 +138,19 @@ class Target:
     color: RGB
     brightness: int
     base: tuple[RGB, int] | None = None    # before group tuning, for devices tuned on their own
+    tuning: Tuning = Tuning()              # already applied to color and brightness
+    effect: Effect | None = None
 
     @property
     def lit(self) -> bool:
-        return self.power and self.brightness > 0 and self.color != BLACK
+        return self.power and self.brightness > 0 and (self.color != BLACK or self.effect is not None)
+
+    def frame(self, now: float) -> "Target":
+        """What a light that shows a single colour looks like at this moment."""
+        if not self.effect or not self.lit:
+            return self
+        color, brightness = self.base or (self.color, self.brightness)
+        return Target(True, *self.tuning.apply(self.effect.color_at(now, None, color), brightness))
 
     @property
     def scaled(self) -> RGB:
@@ -169,6 +185,7 @@ class Snapshot:
     active_profile: str | None
     blackout: bool
     mock: bool
+    effect: Effect | None = None
 
     @property
     def any_on(self) -> bool:

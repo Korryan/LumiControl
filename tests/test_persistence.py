@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 
 import pytest
 
@@ -61,33 +62,55 @@ def test_host_validation(host, ok):
 
 def test_default_profiles(tmp_path):
     profiles = {p.name: p for p in ProfileManager(tmp_path).profiles}
-    assert list(profiles) == ["Denní", "Večerní", "Herní", "Film", "Noční"]
+    assert list(profiles) == ["Vypnuto", "Normální", "Vlastní", "Denní", "Večerní", "Herní", "Film", "Noční"]
     assert profiles["Denní"].groups[Group.PC].brightness == 80
     assert profiles["Večerní"].groups[Group.TAPO].brightness == 40
     assert not profiles["Film"].groups[Group.PC].power
     assert not any(s.power for s in profiles["Noční"].groups.values())
+    assert not any(s.power for s in profiles["Vypnuto"].groups.values())
+    assert all(s.effect.kind == "cycle" and s.effect.seconds >= 60 for s in profiles["Normální"].groups.values())
+
+
+def test_new_builtin_profiles_are_added_once(tmp_path):
+    """Files written by version 1.1 have no marker; a later deletion must be respected."""
+    manager = ProfileManager(tmp_path)
+    manager.save()
+    raw = json.loads(manager.path.read_text("utf-8"))
+    del raw["starter"]
+    raw["profiles"] = [p for p in raw["profiles"] if p["id"] not in ("off", "normal", "custom")]
+    manager.path.write_text(json.dumps(raw), "utf-8")
+    manager = ProfileManager(tmp_path)
+    assert [p.id for p in manager.profiles][:4] == ["off", "normal", "custom", "day"]
+    manager.delete("normal")
+    assert "normal" not in [p.id for p in ProfileManager(tmp_path).profiles]
 
 
 def test_profile_editing_persists(tmp_path):
     manager = ProfileManager(tmp_path)
     manager.upsert(Profile("Test", "star", RGB(1, 2, 3), {Group.PC: GroupState(True, RGB(9, 8, 7), 42, False)}))
-    manager.move(manager.profiles[-1].id, -5)
+    manager.move(manager.profiles[-1].id, -20)
     manager.delete("day")
     loaded = ProfileManager(tmp_path).profiles
-    assert [p.name for p in loaded] == ["Test", "Večerní", "Herní", "Film", "Noční"]
+    assert [p.name for p in loaded] == ["Test", "Vypnuto", "Normální", "Vlastní", "Večerní", "Herní", "Film", "Noční"]
     assert loaded[0].groups[Group.PC] == GroupState(True, RGB(9, 8, 7), 42, False)
 
 
 def test_export_import(tmp_path):
     manager = ProfileManager(tmp_path)
+    manager.upsert(replace(manager.get("custom"), overrides={"Board|SERIAL123|1/0": "#FF0000"}))
+    assert ProfileManager(tmp_path).get("custom").overrides == {"Board|SERIAL123|1/0": "#FF0000"}
     target = tmp_path / "export.json"
     manager.export_to(target)
     assert set(json.loads(target.read_text("utf-8"))) == {"format", "version", "profiles"}
-    assert manager.import_from(target) == 5
-    assert len({p.id for p in manager.profiles}) == 10
+    assert "SERIAL123" not in target.read_text("utf-8")
+    assert manager.import_from(target) == 8
+    assert len({p.id for p in manager.profiles}) == 16
+    assert manager.profiles[9].groups == manager.get("normal").groups       # effects survive
 
 
-@pytest.mark.parametrize("groups", [{"pc": {"brightness": 200}}, {"pc": {"power": "yes"}}, {"pc": {"color": "blue"}}, {"pc": 1}, None])
+@pytest.mark.parametrize("groups", [{"pc": {"brightness": 200}}, {"pc": {"power": "yes"}}, {"pc": {"color": "blue"}}, {"pc": 1}, None,
+                                    {"pc": {"effect": {"kind": "strobe", "seconds": 5}}},
+                                    {"pc": {"effect": {"kind": "cycle", "seconds": 0}}}])
 def test_import_rejects_invalid_profiles(tmp_path, groups):
     path = tmp_path / "bad.json"
     path.write_text(json.dumps({"format": "lumicontrol-profiles", "version": 1,
@@ -95,7 +118,7 @@ def test_import_rejects_invalid_profiles(tmp_path, groups):
     manager = ProfileManager(tmp_path)
     with pytest.raises(ValueError):
         manager.import_from(path)
-    assert len(manager.profiles) == 5
+    assert len(manager.profiles) == 8
 
 
 @pytest.mark.parametrize("text", ["", "[]", "{}", "\x00", '{"format": "other"}'])

@@ -39,6 +39,8 @@ class Ui(QObject):
         self.tray.settings_requested.connect(self.open_settings)
         self.tray.quit_requested.connect(app.quit)
         self.panel.settings_requested.connect(self.open_settings)
+        self.panel.new_profile_requested.connect(lambda: self._open_profile(None))
+        self.panel.edit_profile_requested.connect(self._open_profile)
         self._show_requested.connect(self.show_panel)
         self._hotkeys: HotkeyManager | None = None
         self.events = WindowsEvents(self._system_event, lambda number: self._hotkeys and self._hotkeys.handle(number))
@@ -59,6 +61,10 @@ class Ui(QObject):
             self._settings.logging_changed.connect(self._apply_logging)
         styles.style_window(self._settings)
         self._settings.open_page(page)
+
+    def _open_profile(self, profile_id: str | None) -> None:
+        self.open_settings("profiles")
+        self._settings.edit_profile(profile_id)
 
     def _apply_logging(self) -> None:
         configure_logging(data_dir(self.controller.manager.mock), self.controller.settings.logging_enabled)

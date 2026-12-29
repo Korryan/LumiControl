@@ -55,6 +55,7 @@ async def discover_devices(timeout: int = 5) -> list[FoundDevice]:
 class TapoAdapter(Adapter):
     name = "Tapo"
     min_interval = 0.15        # the strip handles only a few requests per second
+    frame_interval = 1.0       # effects are meant to be slow, the strip gets one colour a second
     retry_initial = 2.0
     retry_max = 120.0
     reapply_on_reconnect = False

@@ -11,6 +11,7 @@ from ..core.profile_manager import PROFILE_ICONS, Profile
 from .color_picker import ColorDialog
 from .controller import Controller
 from .device_widget import GROUP_ICONS
+from .effect_editor import effect_combo, with_kind
 from .styles import visible_accent
 from .widgets import Card, IconButton, IconLabel, Slider, Swatch, Toggle, label, row
 
@@ -28,15 +29,17 @@ class _GroupRow(Card):
         self.slider.valueChanged.connect(lambda v: self._percent.setText(f"{v} %"))
         self.swatch = Swatch(state.color, "Barva", 30)
         self.swatch.picked.connect(self._choose)
+        self.effect = effect_combo(f"{GROUP_NAMES[group]}: efekt")
         name = label(GROUP_NAMES[group], "value")
         name.setMinimumWidth(86)
-        self.body.addLayout(row(IconLabel(GROUP_ICONS[group]), name, self.swatch, self.slider, self._percent, self.toggle))
+        self.body.addLayout(row(IconLabel(GROUP_ICONS[group]), name, self.effect, self.swatch, self.slider, self._percent, self.toggle))
         self.toggle.toggled.connect(self._enable)
         self.show_state(state)
 
     def _enable(self, on: bool) -> None:
         self.slider.setEnabled(on)
         self.swatch.setEnabled(on)
+        self.effect.setEnabled(on)
 
     def _choose(self, color: RGB) -> None:
         dialog = ColorDialog(self._settings, color, self)
@@ -50,10 +53,12 @@ class _GroupRow(Card):
         self.slider.setValue(state.brightness)
         self.slider.set_accent(visible_accent(state.color))
         self.swatch.set_color(state.color, "Barva")
+        self.effect.setCurrentIndex(self.effect.findData(state.effect.kind if state.effect else ""))
         self._enable(state.power)
 
     def state(self) -> GroupState:
-        return GroupState(self.toggle.isChecked(), self.swatch.color, self.slider.value(), self._state.linked)
+        return GroupState(self.toggle.isChecked(), self.swatch.color, self.slider.value(), self._state.linked,
+                          with_kind(self._state.effect, self.effect.currentData()))
 
 
 class ProfileEditor(QDialog):
@@ -61,9 +66,11 @@ class ProfileEditor(QDialog):
         super().__init__(parent)
         self._controller = controller
         current = controller.snapshot.groups
-        self.profile = profile or Profile("", "star", controller.snapshot.color, {g: replace(s) for g, s in current.items()})
+        self.profile = profile or Profile("", "star", controller.snapshot.color, {g: replace(s) for g, s in current.items()},
+                                          overrides=dict(controller.settings.openrgb_overrides))
+        self._overrides = self.profile.overrides
         self.setWindowTitle("Upravit profil" if profile else "Nový profil")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(660)
         self._name = QLineEdit(self.profile.name)
         self._name.setMaxLength(40)
         self._name.setPlaceholderText("Název profilu")
@@ -74,7 +81,7 @@ class ProfileEditor(QDialog):
         self._icons = {}
         icons_row = row(spacing=2)
         for name in PROFILE_ICONS:
-            button = IconButton(name, f"Ikona {name}", 34)
+            button = IconButton(name, "Ikona profilu", 34)
             button.clicked.connect(lambda _c=False, n=name: self._choose_icon(n))
             self._icons[name] = button
             icons_row.addWidget(button)
@@ -95,6 +102,8 @@ class ProfileEditor(QDialog):
         layout.addLayout(icons_row)
         for item in self._rows.values():
             layout.addWidget(item)
+        layout.addWidget(label("Rychlost a barvy efektu nastavíte v panelu. Pak je sem převezměte tlačítkem níže.", "muted",
+                               wrap=True))
         layout.addLayout(row(capture, None))
         layout.addWidget(buttons)
         self._choose_icon(self._icon)
@@ -117,8 +126,9 @@ class ProfileEditor(QDialog):
     def _capture(self) -> None:
         for group, item in self._rows.items():
             item.show_state(self._controller.snapshot.groups[group])
+        self._overrides = dict(self._controller.settings.openrgb_overrides)
 
     def _accept(self) -> None:
         self.profile = Profile(self._name.text().strip(), self._icon, self._accent.color,
-                               {g: r.state() for g, r in self._rows.items()}, self.profile.id)
+                               {g: r.state() for g, r in self._rows.items()}, self.profile.id, self._overrides)
         self.accept()

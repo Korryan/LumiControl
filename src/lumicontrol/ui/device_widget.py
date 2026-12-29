@@ -8,6 +8,7 @@ from ..core.color import RGB, parse_hex
 from ..core.lighting_state import GROUP_NAMES, Connection, Group, Snapshot, Tuning
 from .color_picker import ColorPicker, SwatchRow
 from .controller import Controller
+from .effect_editor import EFFECT_NAMES, EffectEditor
 from .styles import current, visible_accent
 from .widgets import Card, ComboBox, ElidedLabel, IconButton, IconLabel, Slider, StatusDot, Toggle, ToneSlider, label, row
 
@@ -64,6 +65,10 @@ class DeviceCard(Card):
         self._percent.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.slider.valueChanged.connect(self._brightness_moved)
         details.addLayout(row(self.slider, self._percent))
+        self._effect = EffectEditor(controller.manager.settings_manager, name)
+        self._effect.changed.connect(lambda e: controller.do(controller.manager.set_group, group, effect=e))
+        self._effect.resized.connect(self.resized)
+        details.addWidget(self._effect)
         self._scope = ComboBox()
         # Long device names must not widen the panel; the open list shows them in full.
         self._scope.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -140,7 +145,7 @@ class DeviceCard(Card):
         if key:
             settings = self._controller.settings
             settings.openrgb_overrides = {**settings.openrgb_overrides, key: color.hex}
-            self._controller.do(manager.resend, [self._group])
+            self._controller.do(manager.overrides_changed, self._group)
             self._save_overrides()
         else:
             self._controller.do(manager.set_group, self._group, color=color)
@@ -163,7 +168,7 @@ class DeviceCard(Card):
         settings.set_tuning(self._scope.currentData() or self._group.value, None)
         settings.openrgb_overrides = {k: v for k, v in settings.openrgb_overrides.items()
                                       if k != self._scope.currentData()}
-        self._controller.do(self._controller.manager.resend, [self._group])
+        self._controller.do(self._controller.manager.overrides_changed, self._group)
         self._save_overrides()
 
     def _save_overrides(self) -> None:
@@ -181,7 +186,11 @@ class DeviceCard(Card):
         text = status.message or STATUS_TEXT[status.connection]
         if status.connection is Connection.CONNECTED:
             text = status.devices[0].name if len(status.devices) == 1 else f"Připojeno, zařízení: {len(status.devices)}"
+            if state.effect and state.power:
+                text = f"{EFFECT_NAMES[state.effect.kind]} · {text}"
         self._status.set_full_text(text)
+        self._effect.show_effect(state.effect)
+        self._effect.set_accent(accent)
         self._dot.set_color(status_color(status.connection))
         self._link.set_icon("link" if state.linked else "unlink",
                             "Řídí se společným nastavením" if state.linked else "Má vlastní nastavení",
@@ -237,6 +246,7 @@ class DeviceCard(Card):
         self.tone.show_value(tuning.tone)
         self.level.show_value(tuning.level)
         self._show_tuning_text(Tuning(self.tone.value(), self.level.value()))
-        self._swatches.show_color(color)
+        effect = self._controller.snapshot.groups[self._group].effect
+        self._swatches.show_color(None if effect and effect.own_colors and not override else color)
         if self._picker is not None:
             self._picker.show_color(color)

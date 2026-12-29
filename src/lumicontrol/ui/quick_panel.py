@@ -5,7 +5,8 @@ import time
 
 from PySide6.QtCore import QEvent, QPoint, QPropertyAnimation, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPen
-from PySide6.QtWidgets import QAbstractButton, QApplication, QGridLayout, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QAbstractButton, QApplication, QGridLayout, QMenu, QPushButton, QScrollArea, QVBoxLayout,
+                               QWidget)
 
 from ..core.color import RGB
 from ..core.lighting_state import Group, Snapshot
@@ -14,6 +15,7 @@ from . import icons
 from .color_picker import ColorPicker, SwatchRow
 from .controller import Controller
 from .device_widget import DeviceCard
+from .effect_editor import EffectEditor
 from .styles import current, style_window, visible_accent
 from .widgets import IconButton, IconLabel, Slider, Toggle, clear_layout, label, row
 
@@ -28,7 +30,7 @@ class ProfileButton(QAbstractButton):
         self.setFixedHeight(58)
         self.setMinimumWidth(68)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setToolTip(f"Profil {profile.name}")
+        self.setToolTip(f"Profil {profile.name} (pravým tlačítkem uložit nebo upravit)")
         self.setAccessibleName(f"Profil {profile.name}" + (", aktivní" if active else ""))
 
     def paintEvent(self, _event) -> None:
@@ -54,6 +56,8 @@ class ProfileButton(QAbstractButton):
 
 class QuickPanel(QWidget):
     settings_requested = Signal(str)
+    new_profile_requested = Signal()
+    edit_profile_requested = Signal(str)
 
     def __init__(self, controller: Controller) -> None:
         super().__init__(None, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint
@@ -96,12 +100,17 @@ class QuickPanel(QWidget):
         colors = row(self._swatches, self._more, spacing=2)
         colors.setStretch(0, 1)
 
+        self._effect = EffectEditor(controller.manager.settings_manager, "Společný")
+        self._effect.changed.connect(lambda e: controller.do(controller.manager.set_global_effect, e))
+        self._effect.resized.connect(self._fit_later)
+
         self._content = QWidget()
         self._content_layout = QVBoxLayout(self._content)
         self._content_layout.setContentsMargins(16, 12, 16, 16)
         self._content_layout.setSpacing(10)
         for part in (header, brightness, colors):
             self._content_layout.addLayout(part)
+        self._content_layout.addWidget(self._effect)
         self.cards = {group: DeviceCard(controller, group) for group in Group}
         cards = QVBoxLayout()
         cards.setSpacing(6)
@@ -110,6 +119,10 @@ class QuickPanel(QWidget):
             card.help_requested.connect(self._help)
             cards.addWidget(card)
         self._content_layout.addLayout(cards)
+        self._save = QPushButton("Uložit současné nastavení")
+        self._save.setToolTip("Uloží barvy, jas a efekty všech světel do profilu.")
+        self._save.clicked.connect(self._show_save_menu)
+        self._content_layout.addLayout(row(label("Profily", "value"), None, self._save))
         self._profiles = QGridLayout()
         self._profiles.setSpacing(6)
         self._content_layout.addLayout(self._profiles)
@@ -211,11 +224,55 @@ class QuickPanel(QWidget):
             self._picker = ColorPicker(self._controller.manager.settings_manager)
             self._picker.hide()
             self._picker.changed.connect(self._set_color)
-            self._content_layout.insertWidget(3, self._picker)
+            self._content_layout.insertWidget(self._content_layout.indexOf(self._effect), self._picker)
         self._picker.setVisible(self._picker.isHidden())
         self._picker.refresh()
         self._picker.show_color(self._controller.snapshot.color)
         self._fit_later()
+
+    # -- profiles -----------------------------------------------------------------------------
+    def _save_to(self, profile: Profile) -> None:
+        def done(_result, error) -> None:
+            if error:
+                self._save.setText("Uložení se nezdařilo")
+            else:
+                self._save.setText(f"Uloženo: {profile.name}"[:32])
+                self._controller.profiles_changed.emit()
+            QTimer.singleShot(2500, lambda: self._save.setText("Uložit současné nastavení"))
+
+        async def save() -> None:
+            self._controller.manager.save_to_profile(profile.id)
+        self._controller.run_async(save(), done)
+
+    def _save_menu(self) -> QMenu:
+        """The profile meant for the user's own look comes first, the others ask for one more click."""
+        menu = QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        profiles = [p for p in self._controller.profiles.profiles if p.id != "off"]
+        own = next((p for p in profiles if p.id == "custom"), None)
+        if own:
+            menu.addAction(f"Do profilu {own.name}", lambda: self._save_to(own))
+        menu.addAction("Jako nový profil…", self._new_profile)
+        others = menu.addMenu("Přepsat jiný profil")
+        for profile in profiles:
+            if profile is not own:
+                others.addAction(profile.name, lambda p=profile: self._save_to(p))
+        return menu
+
+    def _show_save_menu(self) -> None:
+        self._save_menu().popup(self._save.mapToGlobal(QPoint(0, self._save.height() + 2)))
+
+    def _new_profile(self) -> None:
+        self.hide()
+        self.new_profile_requested.emit()
+
+    def _profile_menu(self, button: ProfileButton, position: QPoint) -> None:
+        profile, menu = button.profile, QMenu(self)
+        menu.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        if profile.id != "off":
+            menu.addAction("Uložit sem současné nastavení", lambda: self._save_to(profile))
+        menu.addAction("Upravit…", lambda: (self.hide(), self.edit_profile_requested.emit(profile.id)))
+        menu.popup(button.mapToGlobal(position))
 
     # -- state ------------------------------------------------------------------------------
     def _on_snapshot(self, snapshot: Snapshot) -> None:
@@ -230,7 +287,9 @@ class QuickPanel(QWidget):
         self._slider.set_accent(accent)
         self._slider.show_value(snapshot.brightness)
         self._percent.setText(f"{self._slider.value()} %")
-        self._swatches.show_color(snapshot.color)
+        self._swatches.show_color(None if snapshot.effect and snapshot.effect.own_colors else snapshot.color)
+        self._effect.show_effect(snapshot.effect)
+        self._effect.set_accent(accent)
         if self._picker is not None:
             self._picker.show_color(snapshot.color)
         for card in self.cards.values():
@@ -249,6 +308,8 @@ class QuickPanel(QWidget):
             button = ProfileButton(profile, profile.id == active)
             button.clicked.connect(lambda _c=False, pid=profile.id: self._controller.do(
                 self._controller.manager.activate_profile, pid))
+            button.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+            button.customContextMenuRequested.connect(lambda p, b=button: self._profile_menu(b, p))
             self._profiles.addWidget(button, index // 5, index % 5)
         self._fit_later()
 

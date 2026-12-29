@@ -6,6 +6,7 @@ import pytest
 from conftest import until
 
 from lumicontrol.core.color import RGB, WHITE, hsv_to_rgb
+from lumicontrol.core.effects import Effect
 from lumicontrol.core.lighting_manager import due_profile
 from lumicontrol.core.lighting_state import Connection, Group, Tuning
 
@@ -274,6 +275,108 @@ async def test_hardware_save_only_for_capable_devices(manager):
         raise AssertionError("save must be refused")
     except Exception as error:
         assert "nehlásí podporu" in str(error)
+
+
+FAST = Effect("cycle", 3)
+
+
+async def test_effect_runs_everywhere_and_keeps_state(manager):
+    manager.set_global_brightness(50)
+    manager.set_global_effect(FAST)
+    await settle(manager)
+    seen = {g: set() for g in Group}
+    for _ in range(30):
+        await asyncio.sleep(0.02)
+        for group in Group:
+            seen[group].add(shown(manager, group).color)
+    assert all(len(colors) > 3 for colors in seen.values())
+    assert all(shown(manager, g).brightness == 50 for g in Group)
+    assert all(s.color == WHITE and s.effect == FAST for s in manager.groups.values())
+
+
+async def test_choosing_a_color_ends_the_cycle_but_not_breathing(manager):
+    manager.set_global_effect(FAST)
+    manager.set_global_color(RED)
+    await settle(manager)
+    count = len(adapter(manager, Group.PC).applied)
+    await asyncio.sleep(0.2)
+    assert shown(manager, Group.PC).color == RED and len(adapter(manager, Group.PC).applied) == count
+    assert manager.snapshot().effect is None
+    manager.set_global_effect(Effect("breathe", 3))
+    manager.set_global_color(BLUE)
+    assert manager.groups[Group.PC].effect.kind == "breathe" and manager.groups[Group.PC].color == BLUE
+
+
+async def test_effect_does_not_turn_strip_back_on(manager, monkeypatch):
+    from lumicontrol.core import lighting_manager
+    monkeypatch.setattr(lighting_manager, "EXTERNAL_GRACE", 0)
+    manager.set_global_effect(FAST)
+    await settle(manager)
+    strip = adapter(manager, Group.TAPO)
+    await asyncio.sleep(0.1)
+    async with next(r for r in manager.runtimes if r.adapter is strip)._lock:      # between two commands
+        strip.external_change(Group.TAPO, RED, 50, power=False)
+    await until(lambda: not manager.groups[Group.TAPO].power)
+    count = len(strip.applied)
+    await asyncio.sleep(0.3)
+    assert len(strip.applied) == count and not strip.state[Group.TAPO].power
+    strip.external_change(Group.TAPO, RED, 50)          # switched on again by phone: the effect goes on
+    await until(lambda: len(strip.applied) > count + 2)
+    assert manager.groups[Group.TAPO].power
+
+
+async def test_blackout_stops_effect_and_restores_it(manager):
+    manager.set_global_effect(FAST)
+    await settle(manager)
+    await manager.blackout_and_flush("lock")
+    count = len(adapter(manager, Group.PC).applied)
+    await asyncio.sleep(0.2)
+    assert not shown(manager, Group.PC).power and len(adapter(manager, Group.PC).applied) == count
+    manager.end_blackout("lock", True)
+    await until(lambda: len(adapter(manager, Group.PC).applied) > count + 3)
+
+
+async def test_off_profile_remembers_the_look(manager):
+    manager.set_global_effect(FAST)
+    manager.set_global_brightness(35)
+    manager.activate_profile("off")
+    await settle(manager)
+    assert not any(shown(manager, g).power for g in Group) and manager.active_profile == "off"
+    manager.set_all_power(True)
+    assert all(s.effect == FAST and s.brightness == 35 for s in manager.groups.values())
+
+
+async def test_everything_is_saved_to_a_profile(manager, tmp_path):
+    from lumicontrol.core.profile_manager import ProfileManager
+    manager.set_group(Group.PC, color=RED, brightness=44)
+    manager.set_group(Group.KEYBOARD, effect=Effect("wave", 10, (RED, BLUE)))
+    manager.set_group(Group.MOUSE, power=False)
+    manager.settings.openrgb_overrides = {"mock-board/1": "#00FF00"}
+    wanted = manager.capture_groups()
+    manager.save_to_profile("custom")
+    assert manager.active_profile == "custom"
+    assert ProfileManager(tmp_path).get("custom").groups == wanted
+    manager.activate_profile("normal")
+    assert manager.settings.openrgb_overrides == {} and manager.groups[Group.MOUSE].power
+    manager.activate_profile("custom")
+    assert manager.groups[Group.KEYBOARD] == wanted[Group.KEYBOARD] and manager.groups[Group.PC] == wanted[Group.PC]
+    assert not manager.groups[Group.MOUSE].power
+    assert manager.settings.openrgb_overrides == {"mock-board/1": "#00FF00"}
+
+
+async def test_effect_continues_after_restart(make_manager):
+    first = make_manager()
+    first.start()
+    first.activate_profile("normal")
+    await settle(first)
+    await first.stop()
+    second = make_manager()
+    second.start()
+    await until(lambda: len(adapter(second, Group.PC).applied) > 2)
+    assert second.last_profile == "normal"
+    await until(lambda: second.groups[Group.TAPO].effect is None)      # "keep" leaves the strip alone
+    assert not adapter(second, Group.TAPO).applied
+    await second.stop()
 
 
 def test_schedule_crossing():

@@ -1,0 +1,74 @@
+"""Animated effects. Pure functions of time, so every device stays in step."""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from functools import lru_cache
+
+from .color import RGB, hsv_to_rgb, mix, parse_hex, scale
+
+CYCLE, WAVE, BREATHE, TWINKLE = "cycle", "wave", "breathe", "twinkle"
+DEFAULT_SECONDS = {CYCLE: 120, WAVE: 20, BREATHE: 8, TWINKLE: 6}
+MIN_SECONDS, MAX_SECONDS, MAX_COLORS = 3, 600, 6     # the lower limit also rules out strobing
+STEPS = 1536        # one step is at most one 8-bit level of a rainbow
+
+
+@dataclass(frozen=True)
+class Effect:
+    """``colors`` are used by cycle and wave (empty: rainbow), the others use the colour of the light."""
+
+    kind: str
+    seconds: int = 60
+    colors: tuple[RGB, ...] = ()
+
+    @property
+    def own_colors(self) -> bool:
+        return self.kind in (CYCLE, WAVE)
+
+    @property
+    def frame_interval(self) -> float:
+        """Slow effects need fewer frames to look smooth."""
+        return min(0.25, self.seconds / 700)
+
+    def color_at(self, now: float, position: float | None, base: RGB) -> RGB:
+        """Colour at a time; ``position`` is 0..1 along the zone, None for a light with one colour."""
+        phase = now / self.seconds
+        if self.kind == CYCLE:
+            return palette(self.colors)[int(phase * STEPS) % STEPS]
+        if self.kind == WAVE:
+            return palette(self.colors)[int((phase - (position or 0)) * STEPS) % STEPS]
+        if self.kind == TWINKLE and position is not None:
+            offset = math.sin(position * 12345.678) * 1000       # stable pseudo-random phase of each LED
+            pulse = max(0.0, math.sin(2 * math.pi * (phase + offset))) ** 3
+            return scale(base, 20 + 80 * pulse)
+        return scale(base, 12 + 88 * (0.5 - 0.5 * math.cos(2 * math.pi * phase)))
+
+    def to_dict(self) -> dict:
+        return {"kind": self.kind, "seconds": self.seconds, "colors": [c.hex for c in self.colors]}
+
+    @classmethod
+    def from_dict(cls, raw: object) -> "Effect | None":
+        """Build from untrusted JSON; None when anything is invalid."""
+        if not isinstance(raw, dict) or raw.get("kind") not in DEFAULT_SECONDS:
+            return None
+        seconds, colors = raw.get("seconds"), raw.get("colors", [])
+        if not isinstance(seconds, int) or isinstance(seconds, bool) or not MIN_SECONDS <= seconds <= MAX_SECONDS:
+            return None
+        if not isinstance(colors, list) or len(colors) > MAX_COLORS:
+            return None
+        try:
+            return cls(raw["kind"], seconds, tuple(parse_hex(c) for c in colors))
+        except ValueError:
+            return None
+
+
+@lru_cache(maxsize=16)
+def palette(colors: tuple[RGB, ...]) -> tuple[RGB, ...]:
+    """Closed loop through the colours, a rainbow when there are none."""
+    if not colors:
+        return tuple(hsv_to_rgb(i * 360 / STEPS, 100) for i in range(STEPS))
+    result = []
+    for step in range(STEPS):
+        index, part = divmod(step * len(colors) / STEPS, 1)
+        result.append(mix(colors[int(index)], colors[(int(index) + 1) % len(colors)], part))
+    return tuple(result)
