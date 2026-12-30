@@ -5,6 +5,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QComboBox, QPushButton, QVBoxLayout, QWidget
 
 from ..core.color import RGB, parse_hex
+from ..core.effects import Effect, programs_for
 from ..core.lighting_state import GROUP_NAMES, Connection, Group, Snapshot, Tuning
 from .color_picker import ColorPicker, SwatchRow
 from .controller import Controller
@@ -13,6 +14,7 @@ from .styles import current, visible_accent
 from .widgets import Card, ComboBox, ElidedLabel, IconButton, IconLabel, Slider, StatusDot, Toggle, ToneSlider, label, row
 
 GROUP_ICONS = {Group.PC: "desktop", Group.KEYBOARD: "keyboard", Group.MOUSE: "mouse", Group.TAPO: "strip"}
+OWN_COLOR_HINT = "Něco v této skupině má vlastní barvu, proto se to efektu neúčastní."
 STATUS_TEXT = {
     Connection.CONNECTED: "Připojeno", Connection.CONNECTING: "Připojování…", Connection.DISCONNECTED: "Odpojeno",
     Connection.AUTH_FAILED: "Vyžaduje přihlášení", Connection.DISABLED: "Nedostupné", Connection.ERROR: "Chyba",
@@ -69,11 +71,14 @@ class DeviceCard(Card):
         self._effect.changed.connect(lambda e: controller.do(controller.manager.set_group, group, effect=e))
         self._effect.resized.connect(self.resized)
         details.addWidget(self._effect)
-        self._program = label("Efekt běží přímo v zařízení, tempo se může od ostatních lišit. "
-                              "Pokud zvolený efekt nebo barvy neumí, svítí stálou barvou.",
-                              "muted", wrap=True)
+        self._program = label("", "muted", wrap=True)
         self._program.hide()
         details.addWidget(self._program)
+        self._join = QPushButton("Zapojit do efektu")
+        self._join.setToolTip("Zruší vlastní barvy zařízení a zón v této skupině.")
+        self._join.clicked.connect(self._drop_overrides)
+        self._join.hide()
+        details.addWidget(self._join)
         self._scope = ComboBox()
         # Long device names must not widen the panel; the open list shows them in full.
         self._scope.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -196,9 +201,12 @@ class DeviceCard(Card):
         self._status.set_full_text(text)
         self._effect.show_effect(state.effect)
         self._effect.set_accent(accent)
-        program = bool(state.effect) and any(not d.caps.direct for d in status.devices)
-        if program == self._program.isHidden():
-            self._program.setVisible(program)
+        own = self._own_colors(status.devices) if state.effect and state.effect.own_colors else []
+        hint = OWN_COLOR_HINT if own else self._program_hint(state.effect, status.devices)
+        if hint != self._program.text() or bool(own) == self._join.isHidden():
+            self._program.setText(hint)
+            self._program.setVisible(bool(hint))
+            self._join.setVisible(bool(own))
             self.resized.emit()
         self._dot.set_color(status_color(status.connection))
         self._link.set_icon("link" if state.linked else "unlink",
@@ -219,6 +227,29 @@ class DeviceCard(Card):
         self._percent.setText(f"{self.slider.value()} %")
         self._fill_scope(status.devices)
         self._show_color()
+
+    def _own_colors(self, devices) -> list[str]:
+        """Devices and zones with a colour of their own, which effects leave alone."""
+        keys = [k for d in devices for k in (d.key, *(z.key for z in d.zones))]
+        return [k for k in keys if k in self._controller.settings.openrgb_overrides]
+
+    def _drop_overrides(self) -> None:
+        settings = self._controller.settings
+        own = self._own_colors(self._controller.snapshot.status[self._group].devices)
+        settings.openrgb_overrides = {k: v for k, v in settings.openrgb_overrides.items() if k not in own}
+        self._controller.do(self._controller.manager.overrides_changed, self._group)
+        self._save_overrides()
+
+    @staticmethod
+    def _program_hint(effect: Effect | None, devices) -> str:
+        stored = [d for d in devices if not d.caps.direct] if effect else []
+        if not effect or not stored:
+            return ""
+        still = next((d for d in stored if not programs_for(effect.kind, d.caps.modes)), None)
+        if still:
+            return (f"{still.name} v OpenRGB nenabízí vhodný efekt, proto svítí stálou barvou. "
+                    f"Režimy: {', '.join(still.caps.modes)}.")
+        return "Efekt běží přímo v zařízení. Tempo i barvy se mohou od ostatních světel lišit."
 
     def _fill_scope(self, devices) -> None:
         openrgb = [d for d in devices if d.integration == "OpenRGB SDK" or d.integration == "Simulace" and d.zones]

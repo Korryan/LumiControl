@@ -1,18 +1,25 @@
-"""Local control of a Tapo light strip (L900) through python-kasa."""
+"""Local control of a Tapo light strip (L900) through python-kasa.
+
+The strip takes only a few requests a second, so colours sent one by one
+jump. An effect is therefore sent once as a "sequence", the same kind of
+program the Tapo app uses, and the strip blends the colours by itself.
+"""
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from kasa import Credentials, Device, DeviceConfig, Discover, Module
 from kasa.deviceconfig import DeviceConnectionParameters
-from kasa.exceptions import AuthenticationError, KasaException, UnsupportedDeviceError, UnsupportedEncryptionError
+from kasa.exceptions import AuthenticationError, DeviceError as RefusedByDevice, KasaException, UnsupportedDeviceError, UnsupportedEncryptionError
 from kasa.interfaces.light import LightState
 
-from ..core.color import hsv_to_rgb, kelvin_to_rgb, rgb_to_hsv
+from ..core.color import RGB, hsv_to_rgb, kelvin_to_rgb, rgb_to_hsv, scale
+from ..core.effects import STEPS, Effect, palette
 from ..core.lighting_state import Capabilities, DeviceInfo, Group, Reading, Support, Target
 from ..core.settings_manager import Settings
 from .base_device import Adapter, AuthenticationFailed, DeviceError, NotConfigured
@@ -23,6 +30,34 @@ THIRD_PARTY_HINT = ("Zkontrolujte e-mail a heslo účtu Tapo. Pokud jsou správn
 ENCRYPTION_HINT = ("Pásek používá nové zabezpečení ({scheme}), které LumiControl zatím neumí. Heslem to není, k jeho ověření "
                    "nedošlo. V aplikaci Tapo (telefon na stejné Wi-Fi jako pásek) vypněte a znovu zapněte "
                    "„Kompatibilitu s produkty třetích stran“. Připojení se pak zkusí samo.")
+
+
+EFFECT_ID = "5d0c1b7a4f6e4c0f9a3b2e8d71c6f045"
+EFFECT_NAME = "LumiControl"
+
+
+def _hsv(color: RGB) -> list[int]:
+    hue, saturation, value = rgb_to_hsv(color)
+    return [round(hue) % 360, round(saturation), round(value)]
+
+
+def sequence_of(effect: Effect, target: Target, now: float) -> dict[str, Any]:
+    """The effect as a program for the strip, starting at the phase the other lights are in."""
+    base, brightness = target.base or (target.color, target.brightness)
+    if effect.own_colors:
+        count = len(effect.colors) or 1
+        steps = count * max(1, round(12 / count))       # dense enough to blend like the other lights do
+        colors = [palette(effect.colors)[i * STEPS // steps] for i in range(steps)]
+    else:
+        steps = 2
+        colors = [scale(base, 12), base]
+    first = int(now / effect.seconds * steps) % steps
+    tuned = [target.tuning.apply(c, brightness) for c in colors[first:] + colors[:first]]
+    sequence = [_hsv(c) for c, _level in tuned]
+    return {"custom": 1, "id": EFFECT_ID, "name": EFFECT_NAME, "enable": 1, "brightness": max(1, tuned[0][1]),
+            "display_colors": sequence[:4], "type": "sequence", "segments": [0], "expansion_strategy": 1,
+            "duration": 0, "transition": round(effect.seconds * 1000 / steps), "direction": 1, "spread": 1,
+            "repeat_times": 0, "sequence": sequence}
 
 
 @dataclass(frozen=True)
@@ -66,10 +101,22 @@ class TapoAdapter(Adapter):
         self._credentials = credentials
         self._save_settings = save_settings
         self._device: Any = None
+        self._on = False
+        self._refused = False                   # this strip does not take effects, so it gets single colours
+        self._level = 0
+        self._program: tuple | None = None      # effect running in the strip, without its brightness
 
     @property
     def groups(self) -> tuple[Group, ...]:
         return (Group.TAPO,)
+
+    @property
+    def runs_effects(self) -> bool:  # type: ignore[override]
+        return not self._refused and self._effects() is not None
+
+    def _effects(self) -> Any | None:
+        module = self._device.modules.get(Module.LightEffect) if self._device else None
+        return module if module is not None and getattr(module, "has_custom_effects", False) else None
 
     @property
     def poll_interval(self) -> float:  # type: ignore[override]
@@ -89,6 +136,8 @@ class TapoAdapter(Adapter):
             device = await self._open(settings, credentials)
             self._device = device
             await device.update()
+            self._on = bool(device.is_on)
+            self._refused, self._program = False, None
         except Exception as error:
             raise self._translate(error) from error
         self._remember(settings, device)
@@ -161,27 +210,60 @@ class TapoAdapter(Adapter):
         try:
             if not target.lit:
                 await light.set_state(LightState(light_on=False))
+                self._on = False
                 return
+            if target.effect and self.runs_effects:
+                try:
+                    await self._run_effect(light, target)
+                    return
+                except RefusedByDevice as error:
+                    if type(error) is not RefusedByDevice:      # login or connection trouble, not a refusal
+                        raise
+                    log.warning("The strip refused an effect (%s), sending single colours", error.error_code)
+                    self._refused, self._program = True, None
+            if target.effect:
+                target = target.frame(time.monotonic())
             effect = self._device.modules.get(Module.LightEffect)
-            if effect is not None and effect.effect != effect.LIGHT_EFFECTS_OFF:
+            if effect is not None and (self._program or effect.effect != effect.LIGHT_EFFECTS_OFF):
                 await effect.set_effect(effect.LIGHT_EFFECTS_OFF)
+                self._program = None
                 await self._device.update()
-            hue, saturation, value = rgb_to_hsv(target.color)
-            state = LightState(light_on=True)
-            if light.has_feature("brightness"):
-                state.brightness = max(1, round(target.brightness * value / 100))
-            if light.has_feature("hsv"):
-                # color_temp=0 is required, otherwise it takes precedence over hue
-                state.hue, state.saturation, state.color_temp = round(hue) % 360, round(saturation), 0
-            await light.set_state(state)     # one request, so no intermediate colour
+            await self._show(light, target)
         except Exception as error:
             raise self._translate(error) from error
+
+    async def _run_effect(self, light: Any, target: Target) -> None:
+        effect = target.effect
+        assert effect is not None
+        program = (effect, target.tuning, target.base[0] if target.base and not effect.own_colors else None)
+        data = sequence_of(effect, target, time.monotonic())
+        was_on = self._on
+        if not was_on:          # start from the right colour, not from the one used last
+            hue, saturation, value = data["sequence"][0]
+            await self._show(light, Target(True, hsv_to_rgb(hue, saturation), max(1, data["brightness"] * value // 100)))
+        if was_on and program == self._program and data["brightness"] != self._level:
+            await self._effects().set_brightness(data["brightness"])       # keeps the effect running
+        else:
+            await self._effects().set_custom_effect(data)
+        self._program, self._level, self._on = program, data["brightness"], True
+
+    async def _show(self, light: Any, target: Target) -> None:
+        hue, saturation, value = rgb_to_hsv(target.color)
+        state = LightState(light_on=True)
+        if light.has_feature("brightness"):
+            state.brightness = max(1, round(target.brightness * value / 100))
+        if light.has_feature("hsv"):
+            # color_temp=0 is required, otherwise it takes precedence over hue
+            state.hue, state.saturation, state.color_temp = round(hue) % 360, round(saturation), 0
+        await light.set_state(state)     # one request, so no intermediate colour
+        self._on = True
 
     async def read(self) -> dict[Group, Reading]:
         try:
             await self._device.update()
             light = self._light()
-            if not self._device.is_on:
+            self._on = bool(self._device.is_on)
+            if not self._on:
                 return {Group.TAPO: Reading(False, None, None)}
             brightness = light.brightness if light.has_feature("brightness") else None
             color = None
@@ -192,6 +274,8 @@ class TapoAdapter(Adapter):
                 color = hsv_to_rgb(hsv.hue, hsv.saturation)
             effect = self._device.modules.get(Module.LightEffect)
             if effect is not None and effect.effect != effect.LIGHT_EFFECTS_OFF:
+                if effect.effect == EFFECT_NAME:
+                    return {Group.TAPO: Reading(True, None, None)}
                 return {Group.TAPO: Reading(True, None, None, "Na pásku běží efekt z aplikace Tapo.")}
             return {Group.TAPO: Reading(True, color, brightness)}
         except Exception as error:

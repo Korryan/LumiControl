@@ -81,11 +81,13 @@ class AdapterRuntime:
         self._last.pop(group, None)
 
     def _animated(self) -> dict[Group, Target]:
+        if self.adapter.runs_effects:
+            return {}
         return {g: t for g, t in self._last.items() if t.effect and t.lit}
 
     def _rendered(self, targets: dict[Group, Target]) -> dict[Group, Target]:
         now = time.monotonic()
-        return targets if self.adapter.per_led else {g: t.frame(now) for g, t in targets.items()}
+        return targets if self.adapter.per_led or self.adapter.runs_effects else {g: t.frame(now) for g, t in targets.items()}
 
     def reconnect(self) -> None:
         self._restart = True

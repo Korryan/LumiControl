@@ -197,6 +197,15 @@ def test_panel_drives_core(app):
         panel._save_to(custom)
         spin(lambda: controller.snapshot.active_profile == "custom")
         assert controller.profiles.get("custom").groups[Group.TAPO].effect.seconds == 9
+        # a colour of its own keeps a device out of the effect; the card says so and offers a way back
+        controller.settings.openrgb_overrides = {"mock-ram": "#0000FF"}
+        card.show_snapshot(controller.snapshot)
+        assert "vlastní barvu" in card._program.text() and not card._join.isHidden()
+        card._join.click()
+        card.show_snapshot(controller.snapshot)
+        assert not controller.settings.openrgb_overrides and card._join.isHidden() and card._program.isHidden()
+        stored = SimpleNamespace(name="Keys", caps=Capabilities(modes=("Custom", "Static"), direct=False))
+        assert "Režimy: Custom, Static" in card._program_hint(controller.snapshot.effect, [stored])
         editor = ProfileEditor(controller, controller.profiles.get("custom"))
         editor._accept()
         assert editor.profile == controller.profiles.get("custom"), "opening and saving changes nothing"

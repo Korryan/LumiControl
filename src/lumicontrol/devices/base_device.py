@@ -35,6 +35,7 @@ class Adapter(ABC):
     supports_transitions: bool = False
     reapply_on_reconnect: bool = True  # False: adopt the device state instead
     frame_interval: float = 0.07       # fastest useful animation step
+    runs_effects: bool = False         # True: the device animates by itself, effects are sent once
     per_led: bool = False              # True: gets the effect itself instead of single colours
 
     @property
@@ -97,6 +98,10 @@ class DeferredAdapter(Adapter):
     @property
     def frame_interval(self) -> float:  # type: ignore[override]
         return self._inner.frame_interval if self._inner else 1.0
+
+    @property
+    def runs_effects(self) -> bool:  # type: ignore[override]
+        return self._inner.runs_effects if self._inner else False
 
     async def connect(self) -> list[DeviceInfo]:
         reason = self._unavailable()

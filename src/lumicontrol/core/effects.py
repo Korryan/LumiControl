@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -10,6 +11,14 @@ from .color import RGB, hsv_to_rgb, mix, parse_hex, scale
 CYCLE, WAVE, BREATHE, TWINKLE = "cycle", "wave", "breathe", "twinkle"
 DEFAULT_SECONDS = {CYCLE: 120, WAVE: 20, BREATHE: 8, TWINKLE: 6}
 MIN_SECONDS, MAX_SECONDS, MAX_COLORS = 3, 600, 6     # the lower limit also rules out strobing
+# Names OpenRGB uses for programs that run inside a device, best match first.
+PROGRAMS = {
+    CYCLE: ("spectrum cycle", "color cycle", "colour cycle", "spectrum", "neon", "cycle"),
+    WAVE: ("rainbow wave", "color wave", "colour wave", "wave", "rainbow", "waterfall", "wheel"),
+    BREATHE: ("breath", "respire", "pulse"),
+    TWINKLE: ("starlight", "twinkle", "stars", "raindrop"),
+}
+SIMILAR = {CYCLE: WAVE, WAVE: CYCLE, TWINKLE: BREATHE}      # moving in another way is better than standing still
 STEPS = 1536        # one step is at most one 8-bit level of a rainbow
 
 
@@ -65,6 +74,16 @@ class Effect:
             return cls(raw["kind"], seconds, tuple(parse_hex(c) for c in colors))
         except ValueError:
             return None
+
+
+def programs_for(kind: str, names: Iterable[str]) -> list[str]:
+    """Built-in modes that resemble an effect, best first. Modes reacting to typing are left out."""
+    usable = [n for n in names if "react" not in n.lower() and "music" not in n.lower()]
+    result: list[str] = []
+    for words in (PROGRAMS[kind], PROGRAMS.get(SIMILAR.get(kind, ""), ())):
+        for word in words:
+            result += [n for n in sorted(usable, key=len) if word in n.lower() and n not in result]
+    return result
 
 
 @lru_cache(maxsize=16)

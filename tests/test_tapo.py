@@ -1,12 +1,14 @@
 """Tapo adapter against a stand-in that mirrors the python-kasa device interface."""
+import asyncio
 from types import SimpleNamespace
 
 import pytest
 from conftest import until
 from kasa import Module
-from kasa.exceptions import AuthenticationError, KasaException, UnsupportedEncryptionError
+from kasa.exceptions import AuthenticationError, DeviceError as KasaDeviceError, KasaException, UnsupportedEncryptionError
 
 from lumicontrol.core.color import RGB
+from lumicontrol.core.effects import Effect
 from lumicontrol.core.lighting_state import Connection, Group, Target
 from lumicontrol.core.settings_manager import Settings
 from lumicontrol.devices import tapo_controller
@@ -120,6 +122,100 @@ async def test_running_effect_is_stopped_first(strip):
     assert strip.effect.effect == "Off" and strip.light.states
 
 
+class FakeSequences(FakeEffect):
+    has_custom_effects = True
+
+    def __init__(self):
+        super().__init__()
+        self.sent, self.error = [], None
+
+    async def set_custom_effect(self, data):
+        if self.error:
+            raise self.error
+        self.sent.append(data)
+        self.effect = data["name"]
+
+    async def set_brightness(self, value):
+        self.sent.append(value)
+
+
+def cycle(level=80, colors=(), seconds=60, kind="cycle"):
+    return {Group.TAPO: Target(True, RGB(255, 0, 0), level, base=(RGB(255, 0, 0), level),
+                               effect=Effect(kind, seconds, colors))}
+
+
+async def test_effect_is_blended_by_the_strip(strip, make_manager):
+    """Single colours once a second jump, so the strip gets the whole effect once."""
+    effects = strip.effect = strip.modules[Module.LightEffect] = FakeSequences()
+    adapter, _ = make()
+    manager = make_manager(adapters=[DeferredLike(adapter)])
+    manager.start()
+    await until(lambda: manager.snapshot().status[Group.TAPO].connection is Connection.CONNECTED)
+    manager.set_global_effect(Effect("cycle", 60))
+    await until(lambda: effects.sent)
+    await asyncio.sleep(.4)
+    data, = effects.sent
+    assert (data["type"], data["transition"], data["duration"], data["enable"]) == ("sequence", 5000, 0, 1)
+    assert sorted(h for h, _s, _v in data["sequence"]) == list(range(0, 360, 30))
+    assert not strip.light.states, "no single colours in between"
+    manager.set_global_brightness(33)
+    await until(lambda: effects.sent[-1] == 33)       # dimming does not restart the effect
+    strip.is_on = False                                 # switched off in the Tapo app
+    manager.runtimes[0].last_command = 0
+    await until(lambda: not manager.snapshot().groups[Group.TAPO].power)
+    await asyncio.sleep(.2)
+    assert len(effects.sent) == 2 and not strip.is_on
+    manager.set_global_color(RGB(0, 0, 255))
+    manager.set_all_power(True)
+    await until(lambda: strip.light.states and strip.light.states[-1].hue == 240)
+    assert effects.effect == "Off"
+    await manager.stop()
+
+
+async def test_own_colours_and_start_from_dark(strip):
+    effects = strip.effect = strip.modules[Module.LightEffect] = FakeSequences()
+    adapter, _ = make()
+    await adapter.connect()
+    await adapter.apply({Group.TAPO: Target(False, RGB(0, 0, 0), 1)})
+    await adapter.apply(cycle(colors=(RGB(255, 0, 0), RGB(0, 0, 255)), seconds=600))
+    data, first = effects.sent[0], strip.light.states[-1]
+    assert [0, 100, 100] in data["sequence"] and [240, 100, 100] in data["sequence"] and [300, 100, 50] in data["sequence"]
+    assert len(data["sequence"]) == 12 and data["transition"] == 50000 and data["brightness"] == 80
+    assert first.light_on and [first.hue, first.saturation] == data["sequence"][0][:2]
+    await adapter.apply(cycle(kind="breathe", seconds=8))
+    assert sorted(v for _h, _s, v in effects.sent[-1]["sequence"]) == [12, 100] and effects.sent[-1]["transition"] == 4000
+
+
+async def test_refused_effect_falls_back_to_single_colours(strip):
+    effects = strip.effect = strip.modules[Module.LightEffect] = FakeSequences()
+    adapter, _ = make()
+    await adapter.connect()
+    assert adapter.runs_effects
+    effects.error = KasaDeviceError("no")
+    await adapter.apply(cycle())
+    assert not adapter.runs_effects and strip.light.states
+    await adapter.connect()
+    effects.error = AuthenticationError("expired")
+    with pytest.raises(AuthenticationFailed):
+        await adapter.apply(cycle())
+
+
+async def test_real_library_accepts_the_program(monkeypatch):
+    """Run python-kasa's own module, only the network call is replaced."""
+    from kasa.smart.modules.lightstripeffect import LightStripEffect
+    sent = {}
+
+    async def call(self, method, params):
+        sent[method] = params
+    monkeypatch.setattr(LightStripEffect, "call", call)
+    module = LightStripEffect.__new__(LightStripEffect)
+    assert module.has_custom_effects
+    target = cycle()[Group.TAPO]
+    await LightStripEffect.set_custom_effect.__wrapped__(module, tapo_controller.sequence_of(target.effect, target, 0))
+    data = sent["set_lighting_effect"]
+    assert len(data["sequence"]) == 12 and all(isinstance(v, int) for color in data["sequence"] for v in color)
+
+
 async def test_read(strip):
     adapter, _ = make()
     await adapter.connect()
@@ -155,7 +251,6 @@ async def test_wrong_password_is_not_retried(strip, make_manager):
         manager = make_manager(adapters=[adapter])
         manager.start()
         await until(lambda: manager.snapshot().status[Group.TAPO].connection is Connection.AUTH_FAILED)
-        import asyncio
         await asyncio.sleep(0.3)
         assert len(strip.calls) == 1
         strip.error = None

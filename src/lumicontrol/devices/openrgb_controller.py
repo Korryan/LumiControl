@@ -16,6 +16,9 @@ Notes verified against openrgb-python 0.3.8 and OpenRGB 1.1 sources:
 * Whole-device updates are preferred: several controllers (Kingston Fury RAM)
   redraw everything for each zone, and OpenRGB merges whole-device updates
   that arrive faster than the device can show them.
+* The reported mode brightness is often a constant in OpenRGB, not a value
+  read from the device (e.g. SinowealthKeyboard90). A keyboard dimmed by its
+  own keys still claims full brightness, so the first write always sends it.
 """
 from __future__ import annotations
 
@@ -38,7 +41,7 @@ from openrgb import OpenRGBClient
 from openrgb.utils import DeviceType, ModeColors, ModeFlags, PacketType, RGBColor
 
 from ..core.color import BLACK, RGB, hsv_to_rgb, parse_hex, rgb_to_hsv, scale
-from ..core.effects import BREATHE, CYCLE, TWINKLE, WAVE, Effect
+from ..core.effects import BREATHE, CYCLE, Effect, programs_for
 from ..core.lighting_state import Capabilities, DeviceInfo, Group, Reading, Support, Target, Tuning, ZoneInfo
 from ..core.settings_manager import Settings
 from .base_device import Adapter, DeviceError, NotConfigured
@@ -49,12 +52,6 @@ SYNC_EVERY = 5             # frames sent ahead of what OpenRGB has processed
 FLAG_MANUAL_SAVE = 1 << 8
 SETTLE_SECONDS = 0.3
 PREFERRED_MODES = ("direct", "custom", "static")
-BUILT_IN = {        # names used by OpenRGB for programs that run inside the device
-    CYCLE: ("spectrum cycle", "color cycle", "spectrum", "cycle"),
-    WAVE: ("rainbow wave", "color wave", "color wave long", "color wave short", "wave", "rainbow"),
-    BREATHE: ("breathing", "respire"),
-    TWINKLE: ("starlight slow", "starlight", "stars twinkle", "twinkle"),
-}
 OFFLINE = ("OpenRGB SDK Server neběží. Spusťte OpenRGB, otevřete záložku „SDK Server“ "
            "a klikněte na „Start Server“.")
 _VID_PID = re.compile(r"vid_([0-9a-f]{4})&pid_([0-9a-f]{4})", re.I)
@@ -84,16 +81,16 @@ def is_direct(mode: Any) -> bool:
     return mode.color_mode is ModeColors.PER_LED and mode.name.lower().startswith("direct")
 
 
-def built_in_mode(device: Any, effect: Effect) -> Any | None:
-    """The device's own program for an effect; None if it cannot show the chosen colours."""
-    by_name = {m.name.lower(): m for m in device.modes}
-    mode = next((by_name[n] for n in BUILT_IN[effect.kind] if n in by_name), None)
-    if mode is None or ModeFlags.HAS_MODE_SPECIFIC_COLOR in mode.flags and not mode.colors:
-        return None     # incomplete description, the library could not send it
-    if not effect.own_colors or not effect.colors:
-        return mode
-    fits = ModeFlags.HAS_MODE_SPECIFIC_COLOR in mode.flags and len(effect.colors) <= (mode.colors_max or 0)
-    return mode if fits else None
+def takes_colors(mode: Any, count: int) -> bool:
+    return ModeFlags.HAS_MODE_SPECIFIC_COLOR in mode.flags and bool(mode.colors) and count <= (mode.colors_max or 0)
+
+
+def built_in_modes(device: Any, effect: Effect) -> list[Any]:
+    """The device's own programs for an effect. Those able to show the chosen colours come first."""
+    by_name = {m.name: m for m in device.modes if m.color_mode is not ModeColors.PER_LED}
+    modes = [by_name[n] for n in programs_for(effect.kind, by_name)]
+    wanted = len(effect.colors) if effect.own_colors else 1
+    return sorted(modes, key=lambda m: not takes_colors(m, wanted)) if wanted else modes
 
 
 def positions(zone: Any) -> list[float]:
@@ -132,6 +129,7 @@ class OpenRGBAdapter(Adapter):
         self._sent: dict[str, list[RGB]] = {}       # last animation frame of each device or zone
         self._held: dict[str, Target] = {}          # changes for devices that store what they get
         self._programs: dict[str, tuple] = {}       # built-in effect running in a device
+        self._level_sent: set[str] = set()          # devices whose real brightness is known
         self._settling: asyncio.Task | None = None
         self._frames = 0
 
@@ -289,7 +287,7 @@ class OpenRGBAdapter(Adapter):
             return
         self._held.pop(key, None)
         if not frame:
-            self._enter_mode(device, mode, 100)
+            self._enter_mode(key, device, mode, 100)
         self._send_colors(key, device, target, settings, now, frame)
 
     def _write_stored(self, key: str, device: Any, target: Target, settings: Settings) -> None:
@@ -302,7 +300,7 @@ class OpenRGBAdapter(Adapter):
             if target.lit:                      # effect chosen by the user, e.g. Rainbow
                 own = settings.tuning_of(key)
                 level = own.apply(*target.base)[1] if own and target.base else target.brightness
-                self._enter_mode(device, mode, level)
+                self._enter_mode(key, device, mode, level)
                 return
             mode = color_mode_of(device)        # effects cannot be black, so use a colour mode
             if mode is None:
@@ -314,11 +312,12 @@ class OpenRGBAdapter(Adapter):
         self._programs.pop(key, None)
         if mode.color_mode is ModeColors.MODE_SPECIFIC:
             color = _pack(self._resolve(key, None, group_of(device.type), target, settings))
-            if device.active_mode != mode.id or mode.colors != [color] * len(mode.colors or [1]):
+            if (device.active_mode != mode.id or mode.colors != [color] * len(mode.colors or [1])
+                    or self._level_unknown(key, mode)):
                 mode.colors = [color] * max(1, mode.colors_min or 1)
-                self._enter_mode(device, mode, 100, force=True)
+                self._enter_mode(key, device, mode, 100, force=True)
             return
-        self._enter_mode(device, mode, 100)
+        self._enter_mode(key, device, mode, 100)
         self._send_colors(key, device, target, settings, 0, False)
 
     @staticmethod
@@ -335,27 +334,40 @@ class OpenRGBAdapter(Adapter):
         """Start an effect inside the device. It is sent once and then runs without the computer."""
         effect = target.effect
         assert effect is not None
-        mode = built_in_mode(device, effect)
         own, base, brightness, tuning = self._look(key, None, group_of(device.type), target, settings)
-        if mode is None or own is not None and effect.own_colors:
+        if own is not None and effect.own_colors:
             return False
         colors = list(effect.colors) if effect.own_colors else [own or base]
-        tuned = [tuning.apply(c, brightness) for c in colors] or [tuning.apply(base, brightness)]
-        level = tuned[0][1]
+        tuned = [tuning.apply(c, brightness) for c in colors]
+        level = tuned[0][1] if tuned else tuning.apply(base, brightness)[1]
+        for mode in built_in_modes(device, effect):
+            try:
+                self._start_program(key, device, mode, tuned, level, effect.pace)
+                return True
+            except (ValueError, TypeError, AssertionError):     # refused by the library before sending
+                log.warning("Built-in mode %r has an unusable description", mode.name)
+        return False
+
+    def _start_program(self, key: str, device: Any, mode: Any, tuned: list[tuple[RGB, int]], level: int,
+                       pace: float) -> None:
         native = ModeFlags.HAS_BRIGHTNESS in mode.flags and mode.brightness_max is not None
-        if colors and ModeFlags.HAS_MODE_SPECIFIC_COLOR in mode.flags:
-            packed = [_pack(c if native else scale(c, lvl)) for c, lvl in tuned][:mode.colors_max or 1]
+        if tuned and takes_colors(mode, len(tuned)):
+            packed = [_pack(c if native else scale(c, lvl)) for c, lvl in tuned]
             mode.colors = packed + [packed[-1]] * ((mode.colors_min or 1) - len(packed))
             mode.color_mode = ModeColors.MODE_SPECIFIC
         elif ModeFlags.HAS_RANDOM_COLOR in mode.flags:
             mode.color_mode = ModeColors.RANDOM
+        # Some descriptions contradict their flags, which the library refuses to send.
+        if ModeFlags.HAS_MODE_SPECIFIC_COLOR not in mode.flags:
+            mode.colors = mode.colors_min = mode.colors_max = None
+        elif mode.colors is None:
+            mode.colors, mode.colors_min, mode.colors_max = [], 0, 0
         if ModeFlags.HAS_SPEED in mode.flags and mode.speed_min is not None and mode.speed_max is not None:
-            mode.speed = round(mode.speed_min + (mode.speed_max - mode.speed_min) * effect.pace)
+            mode.speed = round(mode.speed_min + (mode.speed_max - mode.speed_min) * pace)
         program = (mode.id, mode.speed, level if native else None, mode.color_mode, tuple(mode.colors or ()))
         if device.active_mode != mode.id or self._programs.get(key) != program:     # a repeat would restart it
-            self._enter_mode(device, mode, level, force=True)
+            self._enter_mode(key, device, mode, level, force=True)
             self._programs[key] = program
-        return True
 
     def _send_colors(self, key: str, device: Any, target: Target, settings: Settings, now: float, frame: bool) -> None:
         """Send all LEDs at once if every zone is ours, otherwise zone by zone."""
@@ -414,10 +426,12 @@ class OpenRGBAdapter(Adapter):
             return [final(effect.color_at(now, None, own or color))] * count
         return [final(effect.color_at(now, p, own or color)) for p in positions(zone)]
 
-    @staticmethod
-    def _enter_mode(device: Any, mode: Any, brightness: int, force: bool = False) -> None:
+    def _level_unknown(self, key: str, mode: Any) -> bool:
+        return ModeFlags.HAS_BRIGHTNESS in mode.flags and key not in self._level_sent
+
+    def _enter_mode(self, key: str, device: Any, mode: Any, brightness: int, force: bool = False) -> None:
         """Switch mode only when needed: a redundant switch can cause a flash."""
-        change = force or device.active_mode != mode.id
+        change = force or device.active_mode != mode.id or self._level_unknown(key, mode)
         if ModeFlags.HAS_BRIGHTNESS in mode.flags and mode.brightness_max is not None:
             low, high = mode.brightness_min or 0, mode.brightness_max
             wanted = round(low + (high - low) * brightness / 100)
@@ -428,6 +442,8 @@ class OpenRGBAdapter(Adapter):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 device.set_mode(mode)
+            if ModeFlags.HAS_BRIGHTNESS in mode.flags:
+                self._level_sent.add(key)
 
     async def save_to_hardware(self, device_key: str, target: Target) -> None:
         await self._call(self._save, device_key, target)
@@ -493,6 +509,7 @@ class OpenRGBAdapter(Adapter):
         self._sent.clear()
         self._held = {}
         self._programs.clear()
+        self._level_sent.clear()
         if client is not None:
             client.disconnect()
 
