@@ -68,6 +68,21 @@ def test_autostart_falls_back_to_run_key(monkeypatch):
     assert "--startup" in written["LumiControl"]
 
 
+def test_moved_folder_is_registered_again(monkeypatch):
+    here, calls = startup_manager.launch_command(), []
+    monkeypatch.setattr(startup_manager, "enable", lambda: calls.append(1))
+    for found, expected in ((here, False), (("C:\\old\\LumiControl.exe", "--startup"), True), (None, True)):
+        monkeypatch.setattr(startup_manager, "registered", lambda value=found: value)
+        assert startup_manager.repair() is expected
+    assert len(calls) == 2
+
+
+def test_registered_task_is_read_back():
+    xml = startup_manager.task_xml("PC\\me", "C:\\x & y\\a.exe", "--startup")
+    assert startup_manager.parse_task("\r\n" + xml) == ("C:\\x & y\\a.exe", "--startup")
+    assert startup_manager.parse_task("ERROR") is None
+
+
 class _Key:
     def __enter__(self):
         return self

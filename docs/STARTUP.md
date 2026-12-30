@@ -44,6 +44,10 @@ How reliably the service finds the devices of this PC before sign-in has not bee
 
 - *Spustit společně s Windows* registers a Task Scheduler logon task with least privilege. If Windows refuses it, the
   `Run` registry key is used, which Windows starts later.
+- Windows stores the full path. Every manual or automatic start of LumiControl checks it and registers the current folder
+  if the application was moved. The settings page shows the path and the last automatic start.
+- Right after sign-in the taskbar may refuse the tray icon and Qt does not retry, so LumiControl checks its icon for the
+  first three minutes and adds it again if needed.
 - The lighting core starts before the GUI libraries and tries OpenRGB every 0.5 s at first, slowing down to 10 s.
 - Every device group is set as soon as it is available. PC lights never wait for Wi-Fi or the strip.
 - Nothing is reset first: if *Direct* mode is already active it is not set again, which avoids a flash.

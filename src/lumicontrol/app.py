@@ -93,7 +93,7 @@ def main(argv: list[str]) -> int:
     try:
         from .ui.application import run_ui
         minimized = options.startup and core.manager.settings.start_minimized
-        return run_ui(core, credentials, instance, show_panel=not minimized)
+        return run_ui(core, credentials, instance, show_panel=not minimized, by_windows=options.startup)
     finally:
         core.stop()
         instance.close()

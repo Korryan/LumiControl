@@ -1,13 +1,21 @@
 """System tray icon and its context menu."""
 from __future__ import annotations
 
-from PySide6.QtCore import QObject, Signal
+import logging
+
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from ..core.lighting_state import Connection, Snapshot
+from ..services import tray_presence
 from . import icons
 from .controller import Controller
 from .styles import current, taskbar_is_light
+
+log = logging.getLogger(__name__)
+
+CHECK_MS = 2000
+CHECKS = 90         # three minutes; a later restart of the taskbar is handled by Qt
 
 
 class Tray(QObject):
@@ -37,6 +45,23 @@ class Tray(QObject):
         controller.snapshot_changed.connect(self.refresh)
         self.refresh(controller.snapshot)
         self.icon.show()
+        self._checks = CHECKS
+        self._timer = QTimer(self, interval=CHECK_MS)
+        self._timer.timeout.connect(self._check_again)
+        self._timer.start()
+
+    def _check_again(self) -> None:
+        self._checks -= 1
+        if self._checks <= 0:
+            self._timer.stop()
+        self.ensure_shown()
+
+    def ensure_shown(self) -> None:
+        """Add the icon again if the taskbar was not ready for it, e.g. right after sign-in."""
+        if not tray_presence.icon_registered():
+            log.info("Tray icon was missing, adding it again")
+            self.icon.hide()
+            self.icon.show()
 
     def _fill_profiles(self) -> None:
         self._profiles.clear()

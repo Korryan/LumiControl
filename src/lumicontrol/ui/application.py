@@ -2,7 +2,10 @@
 from __future__ import annotations
 
 import logging
+import subprocess
 import sys
+import threading
+from datetime import datetime
 
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QIcon
@@ -10,6 +13,7 @@ from PySide6.QtWidgets import QApplication
 
 from ..core.runtime import Core
 from ..core.storage import data_dir
+from ..services import startup_manager
 from ..services.credential_manager import CredentialManager
 from ..services.hotkey_manager import HotkeyManager
 from ..services.logging_setup import configure_logging
@@ -50,6 +54,7 @@ class Ui(QObject):
         app.styleHints().colorSchemeChanged.connect(lambda _s: self._retheme())
 
     def show_panel(self) -> None:
+        self.tray.ensure_shown()
         self.panel.open(self.tray.icon.geometry())
 
     def open_settings(self, page: str = "") -> None:
@@ -123,7 +128,16 @@ class Ui(QObject):
         self.tray.icon.hide()
 
 
-def run_ui(core: Core, credentials: CredentialManager, instance: SingleInstance, *, show_panel: bool) -> int:
+def _repair_autostart() -> None:
+    try:
+        if startup_manager.repair():
+            log.info("Automatic start was missing or pointed to another folder; registered again")
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        log.warning("Automatic start could not be checked (%s)", type(error).__name__)
+
+
+def run_ui(core: Core, credentials: CredentialManager, instance: SingleInstance, *, show_panel: bool,
+           by_windows: bool = False) -> int:
     app = QApplication(sys.argv[:1])
     app.setApplicationName("LumiControl")
     app.setQuitOnLastWindowClosed(False)
@@ -133,6 +147,12 @@ def run_ui(core: Core, credentials: CredentialManager, instance: SingleInstance,
     app.setWindowIcon(icon)
     ui = Ui(app, core, credentials)
     instance.listen(ui._show_requested.emit)
+    settings = ui.controller.settings
+    if by_windows:
+        settings.last_autostart = datetime.now().isoformat(timespec="minutes")
+        ui.controller.save_settings()
+    if settings.autostart and getattr(sys, "frozen", False) and not core.manager.mock:
+        threading.Thread(target=_repair_autostart, name="autostart-check", daemon=True).start()
     if show_panel:
         QTimer.singleShot(150, ui.show_panel)
     code = app.exec()

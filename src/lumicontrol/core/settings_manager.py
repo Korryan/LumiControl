@@ -60,6 +60,7 @@ class Settings:
     # Startup and shutdown
     autostart: bool = False
     start_minimized: bool = True
+    last_autostart: str = ""         # when Windows last started the application, for the settings page
     startup_policy: dict[str, str] = field(default_factory=_default_policies)
     startup_profile: dict[str, str] = field(default_factory=dict)
     restore_after_wake: bool = False

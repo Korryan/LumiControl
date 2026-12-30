@@ -3,6 +3,9 @@
 A Task Scheduler logon task is preferred because Windows 11 delays programs
 from the Run key. If the task cannot be registered without elevation, the Run
 key is used. Neither variant needs administrator rights.
+
+Windows remembers the full path, so ``repair`` runs at every start and
+corrects it after the application folder was moved.
 """
 from __future__ import annotations
 
@@ -12,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 
 TASK_NAME = "LumiControl"
@@ -65,6 +69,39 @@ def enable() -> str:
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
         winreg.SetValueEx(key, TASK_NAME, 0, winreg.REG_SZ, f'"{program}" {arguments}')
     return "run"
+
+
+def registered() -> tuple[str, str] | None:
+    """(program, arguments) Windows will really start, or None."""
+    result = subprocess.run(["schtasks", "/Query", "/TN", TASK_NAME, "/XML"], capture_output=True,
+                            creationflags=subprocess.CREATE_NO_WINDOW, timeout=20, check=False)
+    if result.returncode == 0:
+        return parse_task(result.stdout.decode("oem", "replace"))
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            value = str(winreg.QueryValueEx(key, TASK_NAME)[0])
+    except OSError:
+        return None
+    program, _, arguments = value.removeprefix('"').partition('" ')
+    return program, arguments
+
+
+def parse_task(xml: str) -> tuple[str, str] | None:
+    try:
+        root = ElementTree.fromstring(xml[xml.index("<Task"):])
+    except (ValueError, ElementTree.ParseError):
+        return None
+    texts = {e.tag.rpartition("}")[2]: e.text or "" for e in root.iter()}
+    return texts.get("Command", ""), texts.get("Arguments", "")
+
+
+def repair() -> bool:
+    """Register again if the entry is missing or points elsewhere. Call only when the user wants the start."""
+    if registered() == launch_command():
+        return False
+    enable()
+    return True
 
 
 def disable() -> None:

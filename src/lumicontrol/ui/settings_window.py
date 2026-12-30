@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QTime, QTimer, Signal
@@ -621,6 +622,9 @@ class SettingsWindow(QWidget):
         self._autostart.toggled.connect(self._set_autostart)
         page.option("Spustit společně s Windows", "Pro váš účet, bez práv správce. Světla se nastaví dřív, než se načte okno "
                     "aplikace.", self._autostart)
+        self._autostart_info = label("", "muted", wrap=True)
+        page.box.addWidget(self._autostart_info)
+        self._show_autostart()
         self._switch(page, "Spustit minimalizovaně", "Po startu Windows zůstane jen ikona na hlavním panelu.", "start_minimized")
         page.section("Osvětlení po spuštění")
         self._policy_box = QVBoxLayout()
@@ -667,6 +671,16 @@ class SettingsWindow(QWidget):
         self._settings.startup_profile = {**self._settings.startup_profile, group.value: profile_id}
         self._controller.save_settings()
 
+    def _show_autostart(self) -> None:
+        """What really happened helps to tell a missing start from a hidden icon."""
+        last = self._settings.last_autostart
+        try:
+            text = f"Naposledy ji Windows spustily {datetime.fromisoformat(last):%d. %m. %Y v %H:%M}."
+        except ValueError:
+            text = "Windows ji zatím samy nespustily."
+        self._autostart_info.setText(f"{text} Spouští se odsud: {startup_manager.launch_command()[0]}")
+        self._autostart_info.setVisible(self._settings.autostart)
+
     def _set_autostart(self, on: bool) -> None:
         try:
             startup_manager.enable() if on else startup_manager.disable()
@@ -676,6 +690,7 @@ class SettingsWindow(QWidget):
             return
         self._settings.autostart = on
         self._controller.save_settings()
+        self._show_autostart()
 
     # -- automation -------------------------------------------------------------------------------------------
     def _build_automation(self, title: str) -> Page:
