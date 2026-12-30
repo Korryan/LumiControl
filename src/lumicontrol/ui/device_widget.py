@@ -69,6 +69,11 @@ class DeviceCard(Card):
         self._effect.changed.connect(lambda e: controller.do(controller.manager.set_group, group, effect=e))
         self._effect.resized.connect(self.resized)
         details.addWidget(self._effect)
+        self._program = label("Efekt běží přímo v zařízení, tempo se může od ostatních lišit. "
+                              "Pokud zvolený efekt nebo barvy neumí, svítí stálou barvou.",
+                              "muted", wrap=True)
+        self._program.hide()
+        details.addWidget(self._program)
         self._scope = ComboBox()
         # Long device names must not widen the panel; the open list shows them in full.
         self._scope.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -191,6 +196,10 @@ class DeviceCard(Card):
         self._status.set_full_text(text)
         self._effect.show_effect(state.effect)
         self._effect.set_accent(accent)
+        program = bool(state.effect) and any(not d.caps.direct for d in status.devices)
+        if program == self._program.isHidden():
+            self._program.setVisible(program)
+            self.resized.emit()
         self._dot.set_color(status_color(status.connection))
         self._link.set_icon("link" if state.linked else "unlink",
                             "Řídí se společným nastavením" if state.linked else "Má vlastní nastavení",

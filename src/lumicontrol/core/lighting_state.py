@@ -47,6 +47,7 @@ class Capabilities:
     native_brightness: bool = False
     hardware_save: bool = False
     modes: tuple[str, ...] = ()
+    direct: bool = True        # False: every change is stored by the device, so no animation frames
 
 
 @dataclass(frozen=True)

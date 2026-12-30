@@ -1,23 +1,24 @@
 """Choice of an effect, its speed and its colours."""
 from __future__ import annotations
 
-import math
 from dataclasses import replace
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
 from ..core.color import RGB
 from ..core.effects import BREATHE, CYCLE, DEFAULT_SECONDS, MAX_COLORS, MAX_SECONDS, MIN_SECONDS, TWINKLE, WAVE, Effect
 from ..core.settings_manager import SettingsManager
-from .color_picker import ColorDialog
+from .color_picker import ColorPicker, SwatchRow
 from .widgets import ComboBox, IconButton, Slider, Swatch, clear_layout, label, row
 
 EFFECT_NAMES = {"": "Stálá barva", CYCLE: "Přechod barev", WAVE: "Vlna", BREATHE: "Dýchání", TWINKLE: "Třpyt"}
 EFFECT_HELP = {CYCLE: "Celé zařízení plynule mění barvu.", WAVE: "Barvy putují po jednotlivých LED.",
                BREATHE: "Zvolená barva pomalu slábne a sílí.", TWINKLE: "Jednotlivé LED se náhodně rozsvěcují."}
 CAPTION = 58
+CHIP_HELP = "Klepnutím změníte, pravým tlačítkem odeberete"
+SUGGESTED = (RGB(255, 0, 0), RGB(0, 80, 255), RGB(0, 230, 70), RGB(255, 120, 20), RGB(140, 40, 255), RGB(0, 220, 255))
 
 
 def effect_combo(name: str) -> ComboBox:
@@ -44,7 +45,7 @@ def speed_to_seconds(speed: int) -> int:
 
 
 def seconds_to_speed(seconds: int) -> int:
-    return round(100 * math.log(MAX_SECONDS / seconds) / math.log(MAX_SECONDS / MIN_SECONDS))
+    return round(100 * Effect(CYCLE, seconds).pace)
 
 
 def format_seconds(seconds: int) -> str:
@@ -59,6 +60,9 @@ class EffectEditor(QWidget):
         super().__init__(parent)
         self._settings, self._effect = settings, None
         self._shape: tuple = ()          # nothing laid out yet
+        self._selected: int | None = None       # colour being edited
+        self._swatches: list[Swatch] = []
+        self._picker: ColorPicker | None = None     # created on first use to keep startup fast
         self.combo = effect_combo(f"{name}: efekt")
         self.combo.currentIndexChanged.connect(self._kind_chosen)
         self.speed = Slider(f"{name}: rychlost efektu")
@@ -81,6 +85,9 @@ class EffectEditor(QWidget):
         layout.addLayout(first)
         layout.addWidget(self._speed_row)
         layout.addWidget(self._color_row)
+        self._editing = QWidget()
+        self._editing.hide()
+        layout.addWidget(self._editing)
         self.show_effect(None)
 
     @staticmethod
@@ -109,37 +116,63 @@ class EffectEditor(QWidget):
             self._time.setText(format_seconds(self._effect.seconds))
             self.changed.emit(self._effect)
 
-    def _ask_color(self, color: RGB) -> RGB | None:
-        window = self.window()
-        pinned = getattr(window, "keep_open", None)
-        if pinned is not None:
-            window.keep_open = True         # the panel must not close under its own dialog
-        try:
-            dialog = ColorDialog(self._settings, color, self)
-            return dialog.color if dialog.exec() else None
-        finally:
-            if pinned is not None:
-                window.keep_open = pinned
-                window.activateWindow()
+    def _add_color(self) -> None:
+        """One colour cannot change into anything, so a rainbow is replaced by two."""
+        if not self._effect or len(self._effect.colors) >= MAX_COLORS:
+            return
+        used = self._effect.colors
+        colors = (*used, next(c for c in SUGGESTED if c not in used)) if used else SUGGESTED[:2]
+        self._selected = len(colors) - 1
+        self._change(replace(self._effect, colors=colors))
 
-    def _edit_color(self, index: int | None) -> None:
-        effect = self._effect
-        if not effect:
-            return
-        colors = list(effect.colors)
-        chosen = self._ask_color(colors[index] if index is not None else RGB(255, 120, 20))
-        if chosen is None:
-            return
-        if index is None:
-            colors.append(chosen)
-        else:
-            colors[index] = chosen
-        self._change(replace(effect, colors=tuple(colors)))
+    def _select(self, index: int | None) -> None:
+        self._selected = None if index == self._selected else index
+        self._show_picker()
+
+    def _color_picked(self, color: RGB) -> None:
+        if self._effect and self._selected is not None and self._selected < len(self._effect.colors):
+            colors = list(self._effect.colors)
+            colors[self._selected] = color
+            self._change(replace(self._effect, colors=tuple(colors)))
 
     def _remove_color(self, index: int) -> None:
-        if self._effect:
-            colors = self._effect.colors
-            self._change(replace(self._effect, colors=colors[:index] + colors[index + 1:]))
+        if self._effect and index < len(self._effect.colors):
+            colors = self._effect.colors[:index] + self._effect.colors[index + 1:]
+            self._selected = None
+            self._change(replace(self._effect, colors=colors if len(colors) > 1 else ()))
+
+    def _show_picker(self) -> None:
+        """The picker is part of the panel: colours show on the lights at once and nothing is blocked."""
+        colors = self._effect.colors if self._effect and self._effect.own_colors else ()
+        if self._selected is not None and self._selected >= len(colors):
+            self._selected = None
+        for index, chip in enumerate(self._swatches):
+            chip.set_selected(index == self._selected)
+        if self._selected is not None and self._picker is None:
+            self._build_picker()
+        if self._picker is None:
+            return
+        if self._selected is not None:
+            self._presets.show_color(colors[self._selected])
+            self._picker.show_color(colors[self._selected])
+        if self._editing.isHidden() != (self._selected is None):
+            self._picker.refresh()
+            self._editing.setVisible(self._selected is not None)
+            self.resized.emit()
+
+    def _build_picker(self) -> None:
+        self._presets, self._picker = SwatchRow(), ColorPicker(self._settings)
+        self._presets.picked.connect(self._color_picked)
+        self._picker.changed.connect(self._color_picked)
+        remove, done = QPushButton("Odebrat barvu"), QPushButton("Hotovo")
+        remove.clicked.connect(lambda: self._selected is not None and self._remove_color(self._selected))
+        done.clicked.connect(lambda: self._select(None))
+        layout = QVBoxLayout(self._editing)
+        layout.setContentsMargins(0, 0, 0, 4)
+        layout.setSpacing(8)
+        layout.addWidget(self._presets)
+        layout.addWidget(self._picker)
+        layout.addLayout(row(remove, None, done))
 
     # -- state ---------------------------------------------------------------------
     def show_effect(self, effect: Effect | None) -> None:
@@ -151,34 +184,37 @@ class EffectEditor(QWidget):
         if effect:
             self.speed.show_value(seconds_to_speed(effect.seconds))
             self._time.setText(format_seconds(effect.seconds))
-        shape = (effect.own_colors, effect.colors) if effect else (None,)
-        if shape == self._shape:
-            return
-        self._shape = shape
-        self._speed_row.setVisible(effect is not None)
-        self._color_row.setVisible(bool(effect and effect.own_colors))
-        clear_layout(self._chips)
-        if effect and effect.own_colors:
-            self._fill_colors(effect)
-        self.resized.emit()
+        colors = effect.colors if effect and effect.own_colors else ()
+        shape = (effect.own_colors, len(colors)) if effect else (None,)
+        if shape != self._shape:
+            self._shape = shape
+            self._speed_row.setVisible(effect is not None)
+            self._color_row.setVisible(bool(effect and effect.own_colors))
+            self._fill_colors(colors)
+            self.resized.emit()
+        for chip, color in zip(self._swatches, colors):
+            if chip.color != color:
+                chip.set_color(color, CHIP_HELP)
+        self._show_picker()
 
-    def _fill_colors(self, effect: Effect) -> None:
-        if not effect.colors:
+    def _fill_colors(self, colors: tuple[RGB, ...]) -> None:
+        clear_layout(self._chips)
+        self._swatches = [Swatch(color, CHIP_HELP, 26) for color in colors]
+        if not colors:
             self._chips.addWidget(label("Celá duha", "muted"))
-        for index, color in enumerate(effect.colors):
-            chip = Swatch(color, "Klepnutím změníte, pravým tlačítkem odeberete", 26)
-            chip.clicked.connect(lambda _c=False, i=index: self._edit_color(i))
+        for index, chip in enumerate(self._swatches):
+            chip.clicked.connect(lambda _c=False, i=index: self._select(i))
             chip.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
             chip.customContextMenuRequested.connect(lambda _p, i=index: self._remove_color(i))
             self._chips.addWidget(chip)
         self._chips.addStretch(1)
-        if effect.colors:
+        if colors:
             rainbow = IconButton("close", "Zpět na celou duhu", 28)
-            rainbow.clicked.connect(lambda: self._change(replace(effect, colors=())))
+            rainbow.clicked.connect(lambda: self._effect and self._change(replace(self._effect, colors=())))
             self._chips.addWidget(rainbow)
         add = IconButton("plus", "Přidat vlastní barvu", 28)
-        add.setEnabled(len(effect.colors) < MAX_COLORS)
-        add.clicked.connect(lambda: self._edit_color(None))
+        add.setEnabled(len(colors) < MAX_COLORS)
+        add.clicked.connect(self._add_color)
         self._chips.addWidget(add)
 
     def set_accent(self, color: QColor) -> None:

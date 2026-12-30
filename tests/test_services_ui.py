@@ -6,6 +6,7 @@ from conftest import until
 from PySide6.QtCore import QRect
 from PySide6.QtWidgets import QApplication
 
+from lumicontrol.core.color import RGB
 from lumicontrol.core.lighting_state import Capabilities, Connection, DeviceInfo, Group, Support, Target, WHITE
 from lumicontrol.core.settings_manager import Settings
 from lumicontrol.devices.dynamic_lighting import DynamicLightingAdapter
@@ -175,6 +176,22 @@ def test_panel_drives_core(app):
         spin(lambda: controller.snapshot.groups[Group.TAPO].effect.seconds == 9)
         app.processEvents()
         assert panel._content.minimumSizeHint().width() <= panel._scroll.viewport().width()
+        # own colours are chosen inside the panel and show at once, without a blocking window
+        editor = panel._effect
+        editor._add_color()
+        spin(lambda: len(controller.snapshot.groups[Group.TAPO].effect.colors) == 2)
+        assert not editor._editing.isHidden() and QApplication.activeModalWidget() is None
+        editor._picker.wheel.changed.emit(RGB(1, 2, 3))
+        spin(lambda: controller.snapshot.effect.colors[1] == RGB(1, 2, 3))
+        assert editor._swatches[1].color == RGB(1, 2, 3)
+        editor._add_color()
+        spin(lambda: len(controller.snapshot.effect.colors) == 3)
+        app.processEvents()
+        assert panel._content.minimumSizeHint().width() <= panel._scroll.viewport().width()
+        for left in (2, 0):
+            editor._remove_color(0)
+            spin(lambda n=left: len(controller.snapshot.effect.colors) == n)
+        assert editor._editing.isHidden() and editor.combo.currentData() == "wave"
         custom = controller.profiles.get("custom")
         assert [a.text() for a in panel._save_menu().actions()][0] == "Do profilu Vlastní"
         panel._save_to(custom)

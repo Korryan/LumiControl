@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from collections.abc import Callable
@@ -101,6 +102,8 @@ class AdapterRuntime:
         """Wait until everything submitted so far was sent (if connected)."""
         if self.connection is Connection.CONNECTED:
             await self._idle.wait()
+            with contextlib.suppress(DeviceError):
+                await self.adapter.settle()
 
     async def save_to_hardware(self, device_key: str, target: Target) -> None:
         if self.connection is not Connection.CONNECTED:

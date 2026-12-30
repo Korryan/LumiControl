@@ -8,6 +8,7 @@ from openrgb.utils import (ControllerData, DeviceType, LEDData, MetaData, ModeCo
                            ZoneData, ZoneType)
 
 SAVE = 1 << 8
+AUTOMATIC_SAVE = 1 << 9
 
 
 def make_mode(index, name, flags, color_mode, colors=None, brightness=None):
@@ -28,6 +29,22 @@ def make_device(name, kind, zones, *, save=False, location="HID: \\\\?\\hid#vid_
         name, MetaData("ASUS", "desc", "1", "SER", location), kind, [LEDData(f"LED {i}", i) for i in range(total)],
         [ZoneData(n, ZoneType.LINEAR, 0, 120, c, 0, 0) for n, c in zones], modes,
         [RGBColor(255, 255, 255)] * total, 0)
+
+
+def cheap_keyboard():
+    """Like OpenRGB's EVision keyboards: no Direct mode, every write goes to the keyboard's memory."""
+    stored = ModeFlags.HAS_BRIGHTNESS | AUTOMATIC_SAVE
+    own = ModeFlags.HAS_MODE_SPECIFIC_COLOR | ModeFlags.HAS_RANDOM_COLOR | ModeFlags.HAS_SPEED | stored
+    red = [RGBColor(255, 0, 0)]
+    modes = [make_mode(0, "Custom", ModeFlags.HAS_PER_LED_COLOR | stored, ModeColors.PER_LED, brightness=100),
+             make_mode(1, "Color Wave", own, ModeColors.RANDOM, red, 100),
+             make_mode(2, "Spectrum Cycle", ModeFlags.HAS_SPEED | stored, ModeColors.NONE, brightness=100),
+             make_mode(3, "Breathing", own, ModeColors.RANDOM, red, 100)]
+    for mode in modes[1:]:
+        mode.speed_min, mode.speed_max, mode.speed = 5, 0, 2       # the slowest is the highest number
+    return ControllerData("Cheap keys", MetaData("EVision", "", "1", "", "HID: x"), DeviceType.KEYBOARD,
+                          [LEDData(f"Key {i}", i) for i in range(6)],
+                          [ZoneData("Keyboard", ZoneType.LINEAR, 6, 6, 6, 0, 0)], modes, [RGBColor(0, 0, 0)] * 6, 0)
 
 
 class FakeServer:

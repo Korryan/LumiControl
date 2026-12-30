@@ -26,6 +26,11 @@ class Effect:
         return self.kind in (CYCLE, WAVE)
 
     @property
+    def pace(self) -> float:
+        """0 is the slowest, 1 the fastest; logarithmic."""
+        return math.log(MAX_SECONDS / self.seconds) / math.log(MAX_SECONDS / MIN_SECONDS)
+
+    @property
     def frame_interval(self) -> float:
         """Slow effects need fewer frames to look smooth."""
         return min(0.25, self.seconds / 700)

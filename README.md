@@ -59,7 +59,8 @@ Use `-Python C:\path\python.exe` if the `py` launcher is missing. Keep the proje
 - Changes made in the Tapo mobile app are adopted, not overwritten.
 - Effects: *Přechod barev* (cycle), *Vlna* (wave), *Dýchání* (breathe) and *Třpyt* (twinkle), for everything or per group.
   They run in LumiControl, so they stop when it is closed. The Tapo strip gets one colour a second, so it suits slow
-  effects. Devices without a per-LED mode keep a static colour. No effect reacts to typing: LumiControl never reads keys.
+  effects. Only devices with OpenRGB's *Direct* mode are animated by the computer. Others store every
+  change, so they get one write after you stop adjusting and use their own built-in effect, or a static colour if they have none. No effect reacts to typing: LumiControl never reads keys.
 - Profiles store colour, brightness, link, effect and the colours of single devices. *Uložit současné nastavení* in the panel
   saves the current look. Exported files leave out the colours of single devices, because their keys contain serial numbers.
 - While an effect runs, the strip can be switched off and on in the Tapo app; a colour chosen there is replaced by the effect.

@@ -1,10 +1,11 @@
 import asyncio
+import struct
 import time
 
 import pytest
 from conftest import until
-from fake_openrgb import FakeServer, board, make_device
-from openrgb.utils import DeviceType
+from fake_openrgb import FakeServer, board, cheap_keyboard, make_device
+from openrgb.utils import DeviceType, ModeData
 
 from lumicontrol.core.color import RGB
 from lumicontrol.core.effects import Effect
@@ -55,9 +56,9 @@ async def test_connecting_is_fast_and_read_only(server):
 
 async def test_apply_scales_base_color(adapter, server):
     await adapter.apply({Group.PC: ORANGE})
-    await until(lambda: server.kinds().count(1051) == 3)
-    zones = [p for p in server.packets if p[0] == 1051 and p[1] == 0]
-    assert zones[0][2].endswith(SCALED * 2) and zones[1][2].endswith(SCALED * 3)
+    await until(lambda: server.kinds().count(1050) == 2)
+    assert 1051 not in server.kinds(), "zones sent one by one make some devices blink"
+    assert next(p[2] for p in server.packets if p[0] == 1050 and p[1] == 0).endswith(SCALED * 5)
     assert not any(p[1] == 2 for p in server.packets if p[0] != 50), "keyboard was not targeted"
     assert 1000 not in server.kinds(), "zones must never be resized"
     assert 1102 not in server.kinds(), "nothing may be saved to the device"
@@ -66,13 +67,13 @@ async def test_apply_scales_base_color(adapter, server):
 async def test_mode_is_switched_only_once(adapter, server):
     for _ in range(3):
         await adapter.apply({Group.KEYBOARD: ORANGE})
-    await until(lambda: server.kinds().count(1051) == 3)
+    await until(lambda: server.kinds().count(1050) == 3)
     assert server.kinds().count(1101) == 1
 
 
 async def test_off_is_black(adapter, server):
     await adapter.apply({Group.KEYBOARD: Target(False, RGB(200, 100, 0), 50)})
-    await until(lambda: 1051 in server.kinds())
+    await until(lambda: 1050 in server.kinds())
     assert server.packets[-1][2].endswith(bytes(4) * 5)
 
 
@@ -88,9 +89,9 @@ async def test_disabled_devices_and_zones_are_untouched(adapter, server):
 async def test_zone_override(adapter, server):
     adapter.settings.openrgb_overrides = {adapter.infos[0].zones[1].key: "#0000FF"}
     await adapter.apply({Group.PC: ORANGE})
-    await until(lambda: server.kinds().count(1051) == 3)
-    zones = [p[2] for p in server.packets if p[0] == 1051 and p[1] == 0]
-    assert zones[0].endswith(SCALED * 2) and zones[1].endswith(bytes((0, 0, 128, 0)) * 3)
+    await until(lambda: 1050 in server.kinds())
+    main = next(p[2] for p in server.packets if p[0] == 1050 and p[1] == 0)
+    assert main.endswith(SCALED * 2 + bytes((0, 0, 128, 0)) * 3)
 
 
 async def test_zone_tuning_with_shared_color(adapter, server):
@@ -99,10 +100,9 @@ async def test_zone_tuning_with_shared_color(adapter, server):
     adapter.settings.set_tuning("pc", Tuning(level=50))
     adapter.settings.set_tuning(board.zones[1].key, Tuning(tone=-50, level=80))
     await adapter.apply({Group.PC: Target(True, RGB(200, 100, 0), 50, base=(RGB(200, 100, 0), 100))})
-    await until(lambda: server.kinds().count(1051) == 3)
-    zones = [p[2] for p in server.packets if p[0] == 1051 and p[1] == 0]
-    assert zones[0].endswith(bytes((100, 50, 0, 0)) * 2)
-    assert zones[1].endswith(bytes((80, 40, 0, 0)) * 3)      # 100 % * 80 % of the half-dark colour
+    await until(lambda: 1050 in server.kinds())
+    main = next(p[2] for p in server.packets if p[0] == 1050 and p[1] == 0)
+    assert main.endswith(bytes((100, 50, 0, 0)) * 2 + bytes((80, 40, 0, 0)) * 3)      # 100 % * 80 % of the half-dark colour
 
 
 async def test_tuned_zone_does_not_flash_during_fade(adapter, server):
@@ -110,13 +110,13 @@ async def test_tuned_zone_does_not_flash_during_fade(adapter, server):
     adapter.settings.openrgb_overrides = {adapter.infos[0].zones[1].key: "#0000FF"}
     dim = Target(True, RGB(200, 0, 0), 10, base=(RGB(200, 0, 0), 10))
     await adapter.apply({Group.PC: _between(dim, Target(True, RGB(0, 200, 0), 10, base=(RGB(0, 200, 0), 10)), .5)})
-    await until(lambda: server.kinds().count(1051) == 3)
-    zone = [p[2] for p in server.packets if p[0] == 1051 and p[1] == 0][1]
-    assert zone.endswith(bytes((0, 0, 26, 0)) * 3)
+    await until(lambda: 1050 in server.kinds())
+    main = next(p[2] for p in server.packets if p[0] == 1050 and p[1] == 0)
+    assert main.endswith(bytes((0, 0, 26, 0)) * 3)
 
 
 def leds(packet):
-    return [tuple(packet[i:i + 3]) for i in range(10, len(packet), 4)]
+    return [tuple(packet[i:i + 3]) for i in range(6, len(packet), 4)]
 
 
 async def test_wave_differs_per_led_and_respects_tuning(adapter, server):
@@ -125,11 +125,12 @@ async def test_wave_differs_per_led_and_respects_tuning(adapter, server):
     adapter.settings.set_tuning(zones[1].key, Tuning(level=50))
     look = Target(True, RGB(255, 255, 255), 100, base=(RGB(255, 255, 255), 100), effect=Effect("wave", 5))
     await adapter.apply({Group.PC: look, Group.KEYBOARD: look})
-    await until(lambda: server.kinds().count(1051) == 4)
-    own, wave = [leds(p[2]) for p in server.packets if p[0] == 1051 and p[1] == 0]
+    await until(lambda: server.kinds().count(1050) == 3)
+    main = leds(next(p[2] for p in server.packets if p[0] == 1050 and p[1] == 0))
+    own, wave = main[:2], main[2:]
     assert own == [(0, 0, 255)] * 2, "a zone with its own colour stays as it is"
     assert len(set(wave)) == 3 and all(max(c) in (127, 128) for c in wave)
-    assert len(set(leds(next(p[2] for p in server.packets if p[0] == 1051 and p[1] == 2)))) == 5
+    assert len(set(leds(next(p[2] for p in server.packets if p[0] == 1050 and p[1] == 2)))) == 5
 
 
 async def test_animation_never_sets_modes_or_saves(adapter, server):
@@ -139,9 +140,83 @@ async def test_animation_never_sets_modes_or_saves(adapter, server):
     for _ in range(12):
         await adapter.animate({Group.PC: look})
         await asyncio.sleep(0.01)
-    assert server.kinds().count(1101) == 2 and 1102 not in server.kinds()      # one switch per device
-    assert not [p for p in server.packets if p[0] == 1051 and p[1] == 0]
-    assert len([p for p in server.packets if p[0] == 1051 and p[1] == 1]) > 8
+    await adapter.settle()
+    await until(lambda: server.kinds().count(1101) == 2)        # one switch per device
+    assert 1102 not in server.kinds()
+    assert not [p for p in server.packets if p[0] in (1050, 1051) and p[1] == 0]
+    assert len([p for p in server.packets if p[0] == 1050 and p[1] == 1]) > 8
+
+
+@pytest.fixture
+async def cheap():
+    server = FakeServer([cheap_keyboard()])
+    settings = Settings(openrgb_port=server.port)
+    adapter = OpenRGBAdapter(lambda: settings)
+    adapter.infos = await adapter.connect()
+    yield adapter, server
+    await adapter.close()
+    server.stop()
+
+
+def look(effect=None, color=RGB(255, 0, 0), level=100):
+    return {Group.KEYBOARD: Target(True, color, level, base=(color, level), effect=effect)}
+
+
+def writes(server):
+    return [p for p in server.packets if p[0] != 50]
+
+
+async def test_keyboard_without_direct_mode_is_not_streamed(cheap):
+    """Frames written to a keyboard's memory blink and wear it, so its own program is started once."""
+    adapter, server = cheap
+    assert not adapter.infos[0].caps.direct and "Direct" in adapter.infos[0].note
+    await adapter.apply(look(Effect("cycle", 3), level=70))
+    for _ in range(20):
+        await adapter.animate(look(Effect("cycle", 3), level=70))
+    await until(lambda: writes(server))
+    await adapter.apply(look(Effect("cycle", 3), level=70))     # e.g. another group changed
+    await adapter.settle()
+    await adapter.read()
+    assert [(kind, struct.unpack("i", data[4:8])[0]) for kind, _d, data in writes(server)] == [(1101, 2)]
+    sent = ModeData.unpack(iter(writes(server)[0][2][8:]), 3, 2)
+    assert (sent.name, sent.speed, sent.brightness) == ("Spectrum Cycle", 0, 70), "shortest time, highest speed"
+
+
+async def test_dragging_writes_to_keyboard_memory_once(cheap):
+    adapter, server = cheap
+    for value in range(30):
+        await adapter.apply(look(color=RGB(value, 0, 0)))
+        await asyncio.sleep(.01)
+    assert not writes(server)
+    await until(lambda: 1050 in server.kinds())
+    await asyncio.sleep(.1)
+    assert server.kinds().count(1050) == 1 and leds(server.packets[-1][2]) == [(29, 0, 0)] * 6
+
+
+async def test_keyboard_program_colours(cheap):
+    adapter, _server = cheap
+    device = adapter._keys[adapter.infos[0].key]
+    sent = []
+    device.set_mode = lambda mode: (sent.append((mode.name, mode.color_mode.name, [c.red for c in mode.colors or []])),
+                                    setattr(device, "active_mode", mode.id))
+    device.set_colors = lambda colors, fast: sent.append(("leds", colors[0].red, colors[0].blue))
+    for effect in (Effect("wave", 20), Effect("breathe", 8), Effect("wave", 20, (RGB(9, 0, 0),)),
+                   Effect("wave", 20, (RGB(0, 0, 7), RGB(9, 0, 0)))):
+        await adapter.apply(look(effect))
+        await adapter.settle()
+    assert sent == [("Color Wave", "RANDOM", [255]), ("Breathing", "MODE_SPECIFIC", [255]),
+                    ("Color Wave", "MODE_SPECIFIC", [9]),
+                    ("Custom", "PER_LED", []), ("leds", 0, 7)], "more colours than the program takes: stay still"
+
+
+async def test_last_change_is_written_on_close_and_dark_stays_dark(cheap):
+    adapter, server = cheap
+    await adapter.apply(look(Effect("wave", 20)))
+    await adapter.settle()
+    await adapter.apply({Group.KEYBOARD: Target(False, RGB(255, 0, 0), 100, effect=Effect("wave", 20))})
+    await adapter.close()
+    await until(lambda: 1050 in server.kinds())
+    assert leds(server.packets[-1][2]) == [(0, 0, 0)] * 6
 
 
 async def test_slow_openrgb_does_not_build_up_a_queue(adapter, server):
@@ -153,7 +228,7 @@ async def test_slow_openrgb_does_not_build_up_a_queue(adapter, server):
     server.packets.clear()
     started = time.monotonic()
     await adapter.apply({Group.PC: Target(False, RGB(0, 0, 0), 0)})
-    await until(lambda: any(not any(p[2][10:]) for p in server.packets if p[0] == 1051 and p[1] == 1))
+    await until(lambda: any(not any(p[2][6:]) for p in server.packets if p[0] == 1050 and p[1] == 1))
     assert time.monotonic() - started < 0.4
 
 
@@ -211,11 +286,11 @@ async def test_full_reconnect_cycle(make_manager):
     status = lambda: manager.snapshot().status[Group.PC].connection
     await until(lambda: status() is Connection.CONNECTED)
     manager.set_global_color(RGB(0, 255, 0))
-    await until(lambda: 1051 in server.kinds())
+    await until(lambda: 1050 in server.kinds())
     server.stop()
     await until(lambda: status() is Connection.DISCONNECTED, 6)
     again = FakeServer([board()], server.port)
-    await until(lambda: 1051 in again.kinds(), 8)      # colour returns by itself
+    await until(lambda: 1050 in again.kinds(), 8)      # colour returns by itself
     assert status() is Connection.CONNECTED
     await manager.stop()
     again.stop()

@@ -52,6 +52,9 @@ class Adapter(ABC):
         """Show the next frame of running effects."""
         await self.apply(targets)
 
+    async def settle(self) -> None:
+        """Write changes that were held back until the user stops adjusting."""
+
     @abstractmethod
     async def read(self) -> dict[Group, Reading]:
         """Return the current state; also serves as a health check."""
