@@ -40,6 +40,11 @@ class Effect:
             return (base,)
         return self.colors or tuple(hsv_to_rgb(hue, 100) for hue in range(0, 360, 60))
 
+    def spread_at(self, position: float) -> RGB:
+        """Still picture of all chosen colours, blended from the first (0) to the last (1)."""
+        index, part = divmod(min(max(position, 0.0), 1.0) * (len(self.colors) - 1), 1)
+        return mix(self.colors[int(index)], self.colors[min(int(index) + 1, len(self.colors) - 1)], part)
+
     @property
     def pace(self) -> float:
         """0 is the slowest, 1 the fastest; logarithmic."""
@@ -108,6 +113,13 @@ def pick_programs(effect: Effect, room: Mapping[str, int]) -> list[str]:
     partly = breathing + names if effect.kind == CYCLE else every
     return ([n for n in every if room[n] >= wanted]
             + sorted((n for n in partly if 0 < room[n] < wanted), key=lambda n: -room[n]))
+
+
+def needs_spread(effect: Effect, room: Mapping[str, int]) -> bool:
+    """No built-in mode shows all chosen colours, so a device with single LEDs should show them side by side."""
+    if not effect.own_colors or len(effect.colors) < 2:
+        return False
+    return not any(room[name] >= len(effect.colors) for name in pick_programs(effect, room))
 
 
 @lru_cache(maxsize=16)

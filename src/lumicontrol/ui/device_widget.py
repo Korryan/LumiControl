@@ -7,7 +7,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QComboBox, QPushButton, QVBoxLayout, QWidget
 
 from ..core.color import RGB, parse_hex
-from ..core.effects import Effect, pick_programs
+from ..core.effects import Effect, needs_spread, pick_programs
 from ..core.lighting_state import GROUP_NAMES, Connection, Group, Snapshot, Tuning
 from .color_picker import ColorPicker, SwatchRow
 from .controller import Controller
@@ -249,6 +249,9 @@ class DeviceCard(Card):
             return ""
         for device in stored:
             room = dict(zip_longest(device.caps.modes, device.caps.mode_colors, fillvalue=0))
+            if device.caps.per_led and needs_spread(effect, room):
+                return (f"{device.name} neumí přechod mezi vybranými barvami, proto je ukazuje všechny najednou "
+                        "zleva doprava. Barvy se nehýbou.")
             programs = pick_programs(effect, room)
             if not programs:
                 return (f"{device.name} v OpenRGB nenabízí efekt s vlastní barvou, proto svítí stálou barvou. "

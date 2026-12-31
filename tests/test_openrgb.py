@@ -207,9 +207,10 @@ async def test_full_brightness_is_sent_even_if_already_reported(cheap):
     assert ModeData.unpack(iter(sent[0][8:]), 3, 0).brightness == 100
 
 
-async def test_keyboard_program_colours(cheap):
+async def test_keyboard_program_colours(cheap, monkeypatch):
     adapter, _server = cheap
     device = adapter._keys[adapter.infos[0].key]
+    monkeypatch.setattr("lumicontrol.devices.openrgb_controller.per_led_mode_of", lambda _device: None)
     sent = []
     device.set_mode = lambda mode: (sent.append((mode.name, mode.color_mode.name, [c.red for c in mode.colors or []])),
                                     setattr(device, "active_mode", mode.id))
@@ -250,9 +251,31 @@ async def test_unusable_or_missing_programs_fall_back(cheap):
     assert sent[2:] == ["Custom", 7], "nothing suitable: the first colour"
 
 
-async def test_chosen_colours_win_over_the_movement(cheap):
+async def test_all_chosen_colours_are_spread_over_the_keys(cheap):
+    adapter, server = cheap
+    assert adapter.infos[0].caps.per_led
+    effect = Effect("cycle", 20, (RGB(200, 0, 0), RGB(0, 200, 0), RGB(0, 0, 200)))
+    await adapter.apply(look(effect, level=50))
+    for _ in range(10):
+        await adapter.animate(look(effect, level=50))
+    await adapter.settle()
+    await until(lambda: 1050 in server.kinds())
+    await asyncio.sleep(.1)
+    assert server.kinds().count(1050) == 1, "a still picture is written once"
+    shown = leds(server.packets[-1][2])
+    assert shown == [(100, 0, 0), (60, 40, 0), (20, 80, 0), (0, 80, 20), (0, 40, 60), (0, 0, 100)]
+    device = adapter._keys[adapter.infos[0].key]
+    assert device.modes[device.active_mode].name == "Custom"
+    await adapter.apply(look(Effect("cycle", 20)))       # back to a rainbow made by the keyboard
+    await adapter.settle()
+    assert device.modes[device.active_mode].name == "Spectrum Cycle"
+
+
+async def test_chosen_colours_win_over_the_movement(cheap, monkeypatch):
+    """Without single LED control the first colour is shown."""
     adapter, _server = cheap
     device = adapter._keys[adapter.infos[0].key]
+    monkeypatch.setattr("lumicontrol.devices.openrgb_controller.per_led_mode_of", lambda _device: None)
     sent = []
     device.set_mode = lambda mode: (sent.append((mode.name, mode.color_mode.name, [c.blue for c in mode.colors or []])),
                                     setattr(device, "active_mode", mode.id))

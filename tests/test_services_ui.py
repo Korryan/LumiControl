@@ -1,3 +1,4 @@
+from dataclasses import replace
 from types import SimpleNamespace
 from xml.etree import ElementTree
 
@@ -225,6 +226,9 @@ def test_panel_drives_core(app):
         two = Effect("cycle", 20, (RGB(0, 0, 255), RGB(255, 0, 0)))
         stored.caps = Capabilities(modes=("Color Wave", "Breathing"), mode_colors=(1, 1), direct=False)
         assert "Breathing" in card._program_hint(two, [stored]) and "první" in card._program_hint(two, [stored])
+        stored.caps = replace(stored.caps, per_led=True)
+        assert "zleva doprava" in card._program_hint(two, [stored])
+        assert "zleva" not in card._program_hint(Effect("cycle", 20), [stored])
         # controls show the colours of the effect, not the plain colour hidden behind it
         controller.do(controller.manager.set_group, Group.TAPO, color=RGB(255, 255, 255), effect=two)
         spin(lambda: controller.snapshot.groups[Group.TAPO].effect == two)

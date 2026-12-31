@@ -48,6 +48,7 @@ class Capabilities:
     hardware_save: bool = False
     modes: tuple[str, ...] = ()
     mode_colors: tuple[int, ...] = ()      # how many chosen colours each of the modes takes
+    per_led: bool = False      # colours of single LEDs can be set
     direct: bool = True        # False: every change is stored by the device, so no animation frames
 
 

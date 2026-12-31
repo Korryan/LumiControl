@@ -41,7 +41,7 @@ from openrgb import OpenRGBClient
 from openrgb.utils import DeviceType, ModeColors, ModeFlags, PacketType, RGBColor
 
 from ..core.color import BLACK, RGB, hsv_to_rgb, parse_hex, rgb_to_hsv, scale
-from ..core.effects import BREATHE, CYCLE, Effect, pick_programs
+from ..core.effects import BREATHE, CYCLE, Effect, needs_spread, pick_programs
 from ..core.lighting_state import Capabilities, DeviceInfo, Group, Reading, Support, Target, Tuning, ZoneInfo
 from ..core.settings_manager import Settings
 from .base_device import Adapter, DeviceError, NotConfigured
@@ -92,7 +92,19 @@ def room_for_colors(mode: Any) -> int:
 def built_in_modes(device: Any, effect: Effect) -> list[Any]:
     """The device's own programs for an effect, best first."""
     by_name = {m.name: m for m in device.modes if m.color_mode is not ModeColors.PER_LED}
-    return [by_name[n] for n in pick_programs(effect, {name: room_for_colors(m) for name, m in by_name.items()})]
+    return [by_name[n] for n in pick_programs(effect, room_of_modes(device))]
+
+
+def room_of_modes(device: Any) -> dict[str, int]:
+    return {m.name: room_for_colors(m) for m in device.modes if m.color_mode is not ModeColors.PER_LED}
+
+
+def per_led_mode_of(device: Any) -> Any | None:
+    """Mode with a colour for each LED; None if the device has only one LED to show."""
+    if len(device.leds) < 2:
+        return None
+    modes = [m for m in device.modes if m.color_mode is ModeColors.PER_LED]
+    return min(modes, key=lambda m: not m.name.lower().startswith("custom"), default=None)
 
 
 def positions(zone: Any) -> list[float]:
@@ -209,7 +221,8 @@ class OpenRGBAdapter(Adapter):
                          native_brightness=bool(mode and ModeFlags.HAS_BRIGHTNESS in mode.flags),
                          hardware_save=save_mode_of(device) is not None,
                          modes=tuple(m.name for m in device.modes),
-                         mode_colors=tuple(room_for_colors(m) for m in device.modes), direct=direct),
+                         mode_colors=tuple(room_for_colors(m) for m in device.modes),
+                         per_led=per_led_mode_of(device) is not None, direct=direct),
             support, " ".join(notes))
 
     # -- output -------------------------------------------------------------------
@@ -309,6 +322,12 @@ class OpenRGBAdapter(Adapter):
             if mode is None:
                 return
         elif target.effect and target.lit:
+            single = per_led_mode_of(device)
+            if single is not None and needs_spread(target.effect, room_of_modes(device)):
+                self._programs.pop(key, None)
+                self._enter_mode(key, device, single, 100)
+                self._send_colors(key, device, target, settings, None, False)
+                return
             if self._run_program(key, device, target, settings):
                 return
             target = self._still(target)
@@ -373,7 +392,8 @@ class OpenRGBAdapter(Adapter):
             self._enter_mode(key, device, mode, level, force=True)
             self._programs[key] = program
 
-    def _send_colors(self, key: str, device: Any, target: Target, settings: Settings, now: float, frame: bool) -> None:
+    def _send_colors(self, key: str, device: Any, target: Target, settings: Settings, now: float | None,
+                     frame: bool) -> None:
         """Send all LEDs at once if every zone is ours, otherwise zone by zone."""
         group = group_of(device.type)
         zones = [z for z in device.zones if z.leds]
@@ -417,8 +437,8 @@ class OpenRGBAdapter(Adapter):
         return scale(*tuning.apply(own or color, brightness))
 
     def _effect_colors(self, key: str, zone_key: str, zone: Any, group: Group, target: Target, settings: Settings,
-                       now: float) -> list[RGB]:
-        """One animation frame. A zone with its own colour does not take part in effects that change colours."""
+                       now: float | None) -> list[RGB]:
+        """One animation frame, or a still picture without a time. A zone with its own colour does not take part in effects that change colours."""
         effect = target.effect
         assert effect is not None
         own, color, brightness, tuning = self._look(key, zone_key, group, target, settings)
@@ -426,6 +446,10 @@ class OpenRGBAdapter(Adapter):
         if own is not None and effect.own_colors:
             return [scale(*tuning.apply(own, brightness))] * count
         final = lambda c: scale(*tuning.apply(c, brightness))     # noqa: E731
+        if now is None:
+            places = positions(zone)
+            last = max(places) or 1
+            return [final(effect.spread_at(p / last)) for p in places]
         if effect.kind in (CYCLE, BREATHE):
             return [final(effect.color_at(now, None, own or color))] * count
         return [final(effect.color_at(now, p, own or color)) for p in positions(zone)]

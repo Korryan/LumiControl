@@ -314,8 +314,13 @@ async def test_effect_does_not_turn_strip_back_on(manager, monkeypatch):
     await settle(manager)
     strip = adapter(manager, Group.TAPO)
     await asyncio.sleep(0.1)
-    async with next(r for r in manager.runtimes if r.adapter is strip)._lock:      # between two commands
+    read = strip.read
+
+    async def switched_off_first():         # a frame already on its way would switch the strip on again
         strip.external_change(Group.TAPO, RED, 50, power=False)
+        strip.read = read
+        return await read()
+    strip.read = switched_off_first
     await until(lambda: not manager.groups[Group.TAPO].power)
     count = len(strip.applied)
     await asyncio.sleep(0.3)
