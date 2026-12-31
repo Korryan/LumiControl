@@ -5,7 +5,7 @@ import time
 import pytest
 from conftest import until
 from fake_openrgb import FakeServer, board, cheap_keyboard, make_device
-from openrgb.utils import DeviceType, ModeData, RGBColor
+from openrgb.utils import DeviceType, ModeColors, ModeData, ModeFlags, RGBColor
 
 from lumicontrol.core.color import RGB
 from lumicontrol.core.effects import Effect
@@ -220,7 +220,7 @@ async def test_keyboard_program_colours(cheap):
         await adapter.settle()
     assert sent == [("Color Wave", "RANDOM", [255]), ("Breathing", "MODE_SPECIFIC", [255]),
                     ("Color Wave", "MODE_SPECIFIC", [9]),
-                    ("Color Wave", "RANDOM", [9])], "more colours than it takes: rather a rainbow than no movement"
+                    ("Color Wave", "MODE_SPECIFIC", [0])], "more colours than it takes: the first one, never a rainbow"
 
 
 async def test_unusable_or_missing_programs_fall_back(cheap):
@@ -236,19 +236,41 @@ async def test_unusable_or_missing_programs_fall_back(cheap):
     cycle = Effect("cycle", 20, (RGB(0, 0, 7), RGB(9, 0, 0)))
     spectrum, wave = device.modes[2], device.modes[1]
     spectrum.colors, spectrum.colors_min, spectrum.colors_max = [RGBColor(1, 1, 1)], 1, 1       # contradicts its flags
-    await adapter.apply(look(cycle))
+    await adapter.apply(look(Effect("cycle", 20)))
     await adapter.settle()
     assert sent == ["Spectrum Cycle"]
     device.modes.remove(spectrum)
     wave.colors = wave.colors_min = wave.colors_max = None
-    await adapter.apply(look(cycle))
+    await adapter.apply(look(Effect("cycle", 20)))
     await adapter.settle()
     assert sent[1:] == ["Color Wave"], "similar movement when there is no colour cycle"
-    device.modes.remove(wave)
-    device.active_mode = 3
+    device.modes.remove(device.modes[2])        # Breathing; what is left cannot show chosen colours
     await adapter.apply(look(cycle))
     await adapter.settle()
     assert sent[2:] == ["Custom", 7], "nothing suitable: the first colour"
+
+
+async def test_chosen_colours_win_over_the_movement(cheap):
+    adapter, _server = cheap
+    device = adapter._keys[adapter.infos[0].key]
+    sent = []
+    device.set_mode = lambda mode: (sent.append((mode.name, mode.color_mode.name, [c.blue for c in mode.colors or []])),
+                                    setattr(device, "active_mode", mode.id))
+    blue, red = RGB(0, 0, 7), RGB(9, 0, 0)
+    for colors in ((), (blue, red), (red, blue)):
+        await adapter.apply(look(Effect("cycle", 20, colors)))
+        await adapter.settle()
+    assert sent == [("Spectrum Cycle", "NONE", []), ("Breathing", "MODE_SPECIFIC", [7]), ("Breathing", "MODE_SPECIFIC", [0])]
+
+
+def test_static_is_used_even_if_the_device_was_showing_a_rainbow():
+    from lumicontrol.devices.openrgb_controller import color_mode_of
+    device = make_device("Keys", DeviceType.KEYBOARD, [("Keyboard", 5)])
+    del device.modes[1]
+    static = device.modes[1]
+    static.flags |= ModeFlags.HAS_RANDOM_COLOR
+    static.color_mode = ModeColors.RANDOM
+    assert color_mode_of(device) is static and static.color_mode is ModeColors.MODE_SPECIFIC
 
 
 def test_program_names():

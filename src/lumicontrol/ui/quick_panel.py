@@ -16,7 +16,7 @@ from .color_picker import ColorPicker, SwatchRow
 from .controller import Controller
 from .device_widget import DeviceCard
 from .effect_editor import EffectEditor
-from .styles import current, style_window, visible_accent
+from .styles import current, effect_accents, style_window, visible_accent
 from .widgets import IconButton, IconLabel, Slider, Toggle, clear_layout, label, row
 
 WIDTH = 400
@@ -280,11 +280,11 @@ class QuickPanel(QWidget):
             self.show_snapshot(snapshot)
 
     def show_snapshot(self, snapshot: Snapshot) -> None:
-        accent = visible_accent(snapshot.color)
+        accent, colors = effect_accents(snapshot.effect, snapshot.color)
         self._bulb.set_color(accent if snapshot.any_on else None)
         self._master.show_value(snapshot.any_on)
         self._master.set_accent(accent)
-        self._slider.set_accent(accent)
+        self._slider.set_accent(accent, colors)
         self._slider.show_value(snapshot.brightness)
         self._percent.setText(f"{self._slider.value()} %")
         self._swatches.show_color(None if snapshot.effect and snapshot.effect.own_colors else snapshot.color)

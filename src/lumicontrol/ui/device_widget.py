@@ -1,16 +1,18 @@
 """Expandable card controlling one device group."""
 from __future__ import annotations
 
+from itertools import zip_longest
+
 from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QComboBox, QPushButton, QVBoxLayout, QWidget
 
 from ..core.color import RGB, parse_hex
-from ..core.effects import Effect, programs_for
+from ..core.effects import Effect, pick_programs
 from ..core.lighting_state import GROUP_NAMES, Connection, Group, Snapshot, Tuning
 from .color_picker import ColorPicker, SwatchRow
 from .controller import Controller
 from .effect_editor import EFFECT_NAMES, EffectEditor
-from .styles import current, visible_accent
+from .styles import current, effect_accents, visible_accent
 from .widgets import Card, ComboBox, ElidedLabel, IconButton, IconLabel, Slider, StatusDot, Toggle, ToneSlider, label, row
 
 GROUP_ICONS = {Group.PC: "desktop", Group.KEYBOARD: "keyboard", Group.MOUSE: "mouse", Group.TAPO: "strip"}
@@ -191,7 +193,7 @@ class DeviceCard(Card):
     def show_snapshot(self, snapshot: Snapshot) -> None:
         state, status = snapshot.groups[self._group], snapshot.status[self._group]
         usable = status.connection is not Connection.DISABLED
-        accent = visible_accent(state.color)
+        accent, colors = effect_accents(state.effect, state.color)
         self._icon.set_color(accent if usable and state.power else None)
         text = status.message or STATUS_TEXT[status.connection]
         if status.connection is Connection.CONNECTED:
@@ -222,7 +224,7 @@ class DeviceCard(Card):
             self.resized.emit()
         self.power.show_value(state.power)
         self.power.set_accent(accent)
-        self.slider.set_accent(accent)
+        self.slider.set_accent(accent, colors)
         self.slider.show_value(state.brightness)
         self._percent.setText(f"{self.slider.value()} %")
         self._fill_scope(status.devices)
@@ -245,10 +247,17 @@ class DeviceCard(Card):
         stored = [d for d in devices if not d.caps.direct] if effect else []
         if not effect or not stored:
             return ""
-        still = next((d for d in stored if not programs_for(effect.kind, d.caps.modes)), None)
-        if still:
-            return (f"{still.name} v OpenRGB nenabízí vhodný efekt, proto svítí stálou barvou. "
-                    f"Režimy: {', '.join(still.caps.modes)}.")
+        for device in stored:
+            room = dict(zip_longest(device.caps.modes, device.caps.mode_colors, fillvalue=0))
+            programs = pick_programs(effect, room)
+            if not programs:
+                return (f"{device.name} v OpenRGB nenabízí efekt s vlastní barvou, proto svítí stálou barvou. "
+                        f"Režimy: {', '.join(room)}.")
+            if effect.own_colors and room[programs[0]] < len(effect.colors):
+                count = room[programs[0]]
+                used = "jen první vybranou barvu" if count == 1 else f"jen první vybrané barvy (počet: {count})"
+                return (f"{device.name} zvládne ve svém efektu „{programs[0]}“ {used}. "
+                        "Kterou, určíš jejich pořadím.")
         return "Efekt běží přímo v zařízení. Tempo i barvy se mohou od ostatních světel lišit."
 
     def _fill_scope(self, devices) -> None:
@@ -281,12 +290,13 @@ class DeviceCard(Card):
         self._reset.setVisible(override is not None or own is not None)
         # Without its own tuning a zone follows its device and a device its group.
         tuning = settings.tuning_of(key, key.rsplit("/", 1)[0] if key else None, group) or Tuning()
-        self.tone.set_color(color)
-        self.level.set_accent(visible_accent(color))
+        effect = self._controller.snapshot.groups[self._group].effect
+        shown = (color,) if override or not effect else effect.shown_colors(color)
+        self.tone.set_color(shown[0])
+        self.level.set_accent(visible_accent(shown[0]), [visible_accent(c) for c in shown])
         self.tone.show_value(tuning.tone)
         self.level.show_value(tuning.level)
         self._show_tuning_text(Tuning(self.tone.value(), self.level.value()))
-        effect = self._controller.snapshot.groups[self._group].effect
         self._swatches.show_color(None if effect and effect.own_colors and not override else color)
         if self._picker is not None:
             self._picker.show_color(color)

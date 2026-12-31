@@ -7,6 +7,7 @@ from PySide6.QtCore import QRect
 from PySide6.QtWidgets import QApplication
 
 from lumicontrol.core.color import RGB
+from lumicontrol.core.effects import Effect
 from lumicontrol.core.lighting_state import Capabilities, Connection, DeviceInfo, Group, Support, Target, WHITE
 from lumicontrol.core.settings_manager import Settings
 from lumicontrol.devices.dynamic_lighting import DynamicLightingAdapter
@@ -221,6 +222,15 @@ def test_panel_drives_core(app):
         assert not controller.settings.openrgb_overrides and card._join.isHidden() and card._program.isHidden()
         stored = SimpleNamespace(name="Keys", caps=Capabilities(modes=("Custom", "Static"), direct=False))
         assert "Režimy: Custom, Static" in card._program_hint(controller.snapshot.effect, [stored])
+        two = Effect("cycle", 20, (RGB(0, 0, 255), RGB(255, 0, 0)))
+        stored.caps = Capabilities(modes=("Color Wave", "Breathing"), mode_colors=(1, 1), direct=False)
+        assert "Breathing" in card._program_hint(two, [stored]) and "první" in card._program_hint(two, [stored])
+        # controls show the colours of the effect, not the plain colour hidden behind it
+        controller.do(controller.manager.set_group, Group.TAPO, color=RGB(255, 255, 255), effect=two)
+        spin(lambda: controller.snapshot.groups[Group.TAPO].effect == two)
+        strip = panel.cards[Group.TAPO]
+        strip.show_snapshot(controller.snapshot)
+        assert [c.hue() for c in strip.slider._colors] == [240, 0] and strip.level._colors == strip.slider._colors
         editor = ProfileEditor(controller, controller.profiles.get("custom"))
         editor._accept()
         assert editor.profile == controller.profiles.get("custom"), "opening and saving changes nothing"

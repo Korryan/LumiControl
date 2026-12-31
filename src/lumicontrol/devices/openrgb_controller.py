@@ -41,7 +41,7 @@ from openrgb import OpenRGBClient
 from openrgb.utils import DeviceType, ModeColors, ModeFlags, PacketType, RGBColor
 
 from ..core.color import BLACK, RGB, hsv_to_rgb, parse_hex, rgb_to_hsv, scale
-from ..core.effects import BREATHE, CYCLE, Effect, programs_for
+from ..core.effects import BREATHE, CYCLE, Effect, pick_programs
 from ..core.lighting_state import Capabilities, DeviceInfo, Group, Reading, Support, Target, Tuning, ZoneInfo
 from ..core.settings_manager import Settings
 from .base_device import Adapter, DeviceError, NotConfigured
@@ -68,6 +68,9 @@ def group_of(device_type: DeviceType) -> Group:
 def color_mode_of(device: Any, preferred: str | None = None) -> Any | None:
     """Pick the mode used for plain colours."""
     by_name = {m.name.lower(): m for m in device.modes}
+    static = by_name.get("static")
+    if static is not None and static.color_mode is ModeColors.RANDOM and room_for_colors(static):
+        static.color_mode = ModeColors.MODE_SPECIFIC    # OpenRGB reports what the device was showing, e.g. a rainbow
     if preferred and preferred.lower() in by_name:
         return by_name[preferred.lower()]
     usable = (ModeColors.PER_LED, ModeColors.MODE_SPECIFIC)
@@ -81,16 +84,15 @@ def is_direct(mode: Any) -> bool:
     return mode.color_mode is ModeColors.PER_LED and mode.name.lower().startswith("direct")
 
 
-def takes_colors(mode: Any, count: int) -> bool:
-    return ModeFlags.HAS_MODE_SPECIFIC_COLOR in mode.flags and bool(mode.colors) and count <= (mode.colors_max or 0)
+def room_for_colors(mode: Any) -> int:
+    """How many colours chosen by the user the mode can show."""
+    return (mode.colors_max or 0) if ModeFlags.HAS_MODE_SPECIFIC_COLOR in mode.flags and mode.colors else 0
 
 
 def built_in_modes(device: Any, effect: Effect) -> list[Any]:
-    """The device's own programs for an effect. Those able to show the chosen colours come first."""
+    """The device's own programs for an effect, best first."""
     by_name = {m.name: m for m in device.modes if m.color_mode is not ModeColors.PER_LED}
-    modes = [by_name[n] for n in programs_for(effect.kind, by_name)]
-    wanted = len(effect.colors) if effect.own_colors else 1
-    return sorted(modes, key=lambda m: not takes_colors(m, wanted)) if wanted else modes
+    return [by_name[n] for n in pick_programs(effect, {name: room_for_colors(m) for name, m in by_name.items()})]
 
 
 def positions(zone: Any) -> list[float]:
@@ -129,7 +131,7 @@ class OpenRGBAdapter(Adapter):
         self._sent: dict[str, list[RGB]] = {}       # last animation frame of each device or zone
         self._held: dict[str, Target] = {}          # changes for devices that store what they get
         self._programs: dict[str, tuple] = {}       # built-in effect running in a device
-        self._level_sent: set[str] = set()          # devices whose real brightness is known
+        self._written: set[str] = set()             # devices whose real mode and brightness are known
         self._settling: asyncio.Task | None = None
         self._frames = 0
 
@@ -206,7 +208,8 @@ class OpenRGBAdapter(Adapter):
             Capabilities(color=mode is not None, brightness=mode is not None,
                          native_brightness=bool(mode and ModeFlags.HAS_BRIGHTNESS in mode.flags),
                          hardware_save=save_mode_of(device) is not None,
-                         modes=tuple(m.name for m in device.modes), direct=direct),
+                         modes=tuple(m.name for m in device.modes),
+                         mode_colors=tuple(room_for_colors(m) for m in device.modes), direct=direct),
             support, " ".join(notes))
 
     # -- output -------------------------------------------------------------------
@@ -313,7 +316,7 @@ class OpenRGBAdapter(Adapter):
         if mode.color_mode is ModeColors.MODE_SPECIFIC:
             color = _pack(self._resolve(key, None, group_of(device.type), target, settings))
             if (device.active_mode != mode.id or mode.colors != [color] * len(mode.colors or [1])
-                    or self._level_unknown(key, mode)):
+                    or key not in self._written):
                 mode.colors = [color] * max(1, mode.colors_min or 1)
                 self._enter_mode(key, device, mode, 100, force=True)
             return
@@ -351,8 +354,9 @@ class OpenRGBAdapter(Adapter):
     def _start_program(self, key: str, device: Any, mode: Any, tuned: list[tuple[RGB, int]], level: int,
                        pace: float) -> None:
         native = ModeFlags.HAS_BRIGHTNESS in mode.flags and mode.brightness_max is not None
-        if tuned and takes_colors(mode, len(tuned)):
-            packed = [_pack(c if native else scale(c, lvl)) for c, lvl in tuned]
+        room = room_for_colors(mode)
+        if tuned and room:
+            packed = [_pack(c if native else scale(c, lvl)) for c, lvl in tuned[:room]]
             mode.colors = packed + [packed[-1]] * ((mode.colors_min or 1) - len(packed))
             mode.color_mode = ModeColors.MODE_SPECIFIC
         elif ModeFlags.HAS_RANDOM_COLOR in mode.flags:
@@ -427,7 +431,7 @@ class OpenRGBAdapter(Adapter):
         return [final(effect.color_at(now, p, own or color)) for p in positions(zone)]
 
     def _level_unknown(self, key: str, mode: Any) -> bool:
-        return ModeFlags.HAS_BRIGHTNESS in mode.flags and key not in self._level_sent
+        return ModeFlags.HAS_BRIGHTNESS in mode.flags and key not in self._written
 
     def _enter_mode(self, key: str, device: Any, mode: Any, brightness: int, force: bool = False) -> None:
         """Switch mode only when needed: a redundant switch can cause a flash."""
@@ -442,8 +446,7 @@ class OpenRGBAdapter(Adapter):
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 device.set_mode(mode)
-            if ModeFlags.HAS_BRIGHTNESS in mode.flags:
-                self._level_sent.add(key)
+            self._written.add(key)
 
     async def save_to_hardware(self, device_key: str, target: Target) -> None:
         await self._call(self._save, device_key, target)
@@ -509,7 +512,7 @@ class OpenRGBAdapter(Adapter):
         self._sent.clear()
         self._held = {}
         self._programs.clear()
-        self._level_sent.clear()
+        self._written.clear()
         if client is not None:
             client.disconnect()
 

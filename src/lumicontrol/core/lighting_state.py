@@ -47,6 +47,7 @@ class Capabilities:
     native_brightness: bool = False
     hardware_save: bool = False
     modes: tuple[str, ...] = ()
+    mode_colors: tuple[int, ...] = ()      # how many chosen colours each of the modes takes
     direct: bool = True        # False: every change is stored by the device, so no animation frames
 
 

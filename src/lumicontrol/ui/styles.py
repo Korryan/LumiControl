@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QApplication, QWidget
 
 from ..core.color import RGB, rgb_to_hsv, hsv_to_rgb
+from ..core.effects import Effect
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,12 @@ def visible_accent(color: RGB) -> QColor:
     else:
         rgb = hsv_to_rgb(hue, max(saturation, 70), 78)
     return QColor(*rgb)
+
+
+def effect_accents(effect: Effect | None, base: RGB) -> tuple[QColor, list[QColor]]:
+    """Main colour and all colours of a light, so that controls show what really shines."""
+    colors = [visible_accent(c) for c in effect.shown_colors(base)] if effect else [visible_accent(base)]
+    return colors[0], colors
 
 
 def _qss(t: Theme) -> str:

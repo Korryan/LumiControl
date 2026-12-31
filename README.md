@@ -69,7 +69,8 @@ Use `-Python C:\path\python.exe` if the `py` launcher is missing. Keep the proje
   They run in LumiControl, so they stop when it is closed. The Tapo strip gets the whole effect once and blends the
   colours by itself, so it goes on after LumiControl is closed. Only devices with OpenRGB's *Direct* mode are animated by the computer. Others store every
   change, so they get one write after you stop adjusting and use
-  their own built-in effect (a similar one or other colours if needed), or a static colour if they have none. No effect reacts to typing: LumiControl never reads keys.
+  their own built-in effect. If it has no room for all chosen colours, the first ones are used; without any suitable
+  effect they show a static colour. A rainbow runs only when no colours are chosen. No effect reacts to typing: LumiControl never reads keys.
 - Profiles store colour, brightness, link, effect and the colours of single devices. *Uložit současné nastavení* in the panel
   saves the current look. Exported files leave out the colours of single devices, because their keys contain serial numbers.
 - While an effect runs, the strip can be switched off and on in the Tapo app; a colour chosen there stays until

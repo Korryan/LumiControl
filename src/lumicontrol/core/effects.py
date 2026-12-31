@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -33,6 +33,12 @@ class Effect:
     @property
     def own_colors(self) -> bool:
         return self.kind in (CYCLE, WAVE)
+
+    def shown_colors(self, base: RGB) -> tuple[RGB, ...]:
+        """Colours that represent the effect in the interface."""
+        if not self.own_colors:
+            return (base,)
+        return self.colors or tuple(hsv_to_rgb(hue, 100) for hue in range(0, 360, 60))
 
     @property
     def pace(self) -> float:
@@ -84,6 +90,24 @@ def programs_for(kind: str, names: Iterable[str]) -> list[str]:
         for word in words:
             result += [n for n in sorted(usable, key=len) if word in n.lower() and n not in result]
     return result
+
+
+def pick_programs(effect: Effect, room: Mapping[str, int]) -> list[str]:
+    """Built-in modes to try for an effect, best first; ``room`` says how many colours each mode takes.
+
+    The chosen colours matter more than the movement: a program that cannot
+    show them all gets the first ones, and a rainbow only runs when asked for.
+    """
+    names = programs_for(effect.kind, room)
+    if effect.own_colors and not effect.colors:
+        return names
+    wanted = len(effect.colors) if effect.own_colors else 1
+    breathing = [n for n in programs_for(BREATHE, room) if n not in names]
+    every = names + breathing
+    # One colour cannot cycle, so a keyboard that lacks room for all of them breathes instead.
+    partly = breathing + names if effect.kind == CYCLE else every
+    return ([n for n in every if room[n] >= wanted]
+            + sorted((n for n in partly if 0 < room[n] < wanted), key=lambda n: -room[n]))
 
 
 @lru_cache(maxsize=16)

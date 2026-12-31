@@ -30,12 +30,23 @@ class Slider(QSlider):
         self.setAccessibleName(name)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._accent = QColor(current().accent)
+        self._colors: list[QColor] = []
         self.wheel_enabled = True
 
-    def set_accent(self, color: QColor) -> None:
-        if color != self._accent:
-            self._accent = color
+    def set_accent(self, color: QColor, colors: list[QColor] | None = None) -> None:
+        """``colors`` of an effect are blended along the track."""
+        colors = colors if colors and len(colors) > 1 else []
+        if color != self._accent or colors != self._colors:
+            self._accent, self._colors = color, colors
             self.update()
+
+    def _track(self) -> QColor | QLinearGradient:
+        if not self._colors:
+            return self._accent
+        result = QLinearGradient(4, 0, self.width() - 4, 0)
+        for index, color in enumerate(self._colors):
+            result.setColorAt(index / (len(self._colors) - 1), color)
+        return result
 
     def show_value(self, value: int) -> None:
         """Update from device state without emitting and without fighting a drag."""
@@ -77,7 +88,7 @@ class Slider(QSlider):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         middle = self.height() / 2
         x = 10 + (self.width() - 20) * self.value() / 100
-        accent = self._accent if self.isEnabled() else QColor(theme.track)
+        accent = self._track() if self.isEnabled() else QColor(theme.track)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(theme.track))
         painter.drawRoundedRect(QRectF(4, middle - 2, self.width() - 8, 4), 2, 2)
