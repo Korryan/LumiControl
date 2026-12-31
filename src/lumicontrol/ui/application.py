@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication
 
 from ..core.runtime import Core
 from ..core.storage import data_dir
-from ..services import startup_manager
+from ..services import startup_manager, updater
 from ..services.credential_manager import CredentialManager
 from ..services.hotkey_manager import HotkeyManager
 from ..services.logging_setup import configure_logging
@@ -41,6 +41,7 @@ class Ui(QObject):
         self._settings: SettingsWindow | None = None
         self.tray.panel_requested.connect(lambda: self.panel.toggle(self.tray.icon.geometry()))
         self.tray.settings_requested.connect(self.open_settings)
+        self.tray.update_requested.connect(self.check_for_update)
         self.tray.quit_requested.connect(app.quit)
         self.panel.settings_requested.connect(self.open_settings)
         self.panel.new_profile_requested.connect(lambda: self._open_profile(None))
@@ -61,11 +62,16 @@ class Ui(QObject):
         if self._settings is None:      # built on first use, keeps the start fast
             self._settings = SettingsWindow(self.controller)
             self._settings.setWindowIcon(self.app.windowIcon())
+            self._settings.quit_requested.connect(self.app.quit)
             self._settings.theme_changed.connect(self._retheme)
             self._settings.hotkeys_changed.connect(self._apply_hotkeys)
             self._settings.logging_changed.connect(self._apply_logging)
         styles.style_window(self._settings)
         self._settings.open_page(page)
+
+    def check_for_update(self) -> None:
+        self.open_settings("about")
+        self._settings.updates.check()
 
     def _open_profile(self, profile_id: str | None) -> None:
         self.open_settings("profiles")
@@ -153,6 +159,7 @@ def run_ui(core: Core, credentials: CredentialManager, instance: SingleInstance,
         ui.controller.save_settings()
     if settings.autostart and getattr(sys, "frozen", False) and not core.manager.mock:
         threading.Thread(target=_repair_autostart, name="autostart-check", daemon=True).start()
+    threading.Thread(target=updater.clean_up, name="update-cleanup", daemon=True).start()
     if show_panel:
         QTimer.singleShot(150, ui.show_panel)
     code = app.exec()

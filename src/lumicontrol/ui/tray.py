@@ -21,6 +21,7 @@ CHECKS = 90         # three minutes; a later restart of the taskbar is handled b
 class Tray(QObject):
     panel_requested = Signal()
     settings_requested = Signal(str)
+    update_requested = Signal()
     quit_requested = Signal()
 
     def __init__(self, controller: Controller) -> None:
@@ -36,6 +37,7 @@ class Tray(QObject):
         self._profiles.aboutToShow.connect(self._fill_profiles)
         self.menu.addAction("Nastavení", lambda: self.settings_requested.emit(""))
         self.menu.addAction("Znovu připojit zařízení", lambda: controller.do(manager.reconnect))
+        self.menu.addAction("Zkontrolovat aktualizace", self.update_requested.emit)
         self.menu.addSeparator()
         self.menu.addAction("Ukončit", self.quit_requested.emit)
         self._fill_profiles()

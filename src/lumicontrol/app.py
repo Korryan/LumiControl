@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import logging
 import time
+from pathlib import Path
 
 from .core.lighting_manager import LightingManager
 from .core.lighting_state import Group
@@ -79,7 +80,12 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--startup", action="store_true", help="started automatically with Windows")
     parser.add_argument("--mock", action="store_true", help="use simulated devices only")
     parser.add_argument("--self-check", action="store_true", help="write self-check.txt to the data folder and exit")
+    parser.add_argument("--apply-update", type=Path, metavar="FOLDER", help=argparse.SUPPRESS)
+    parser.add_argument("--wait-for", type=int, default=0, metavar="PID", help=argparse.SUPPRESS)
     options = parser.parse_args(argv)
+    if options.apply_update:        # started by the old version from the download folder
+        from .services.updater import apply_update
+        return apply_update(options.apply_update, options.wait_for)
     if options.self_check:
         return self_check()
 

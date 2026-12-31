@@ -2,7 +2,7 @@
 
 A small Windows 11 tray application that controls PC RGB lighting (through OpenRGB) and a TP-Link Tapo L900 light strip
 (through python-kasa) from one Quick Settings style panel. The user interface is in Czech. Everything runs locally: no
-telemetry, no cloud service, no administrator rights.
+telemetry, no cloud service, no administrator rights. The only internet access is the update check, and only on click.
 
 ## Run it
 
@@ -15,6 +15,14 @@ telemetry, no cloud service, no administrator rights.
 - Left click on the tray icon opens the panel, right click opens the menu, middle click toggles all lights.
 - Windows 11 hides new tray icons. Drag the bulb out of the `^` overflow area to keep it visible.
 - The executable is not code-signed, so SmartScreen may warn on first start. Do not disable SmartScreen because of it.
+
+## Updates
+
+*O aplikaci* → **Zkontrolovat aktualizace** (also in the tray menu) asks GitHub for the latest release of this project,
+downloads a newer one and installs it after a second click. Nothing is checked in the background. The download has to
+match the SHA-256 published by GitHub, which does not protect against a compromised GitHub account. Only
+`LumiControl.exe` and `_internal` are replaced; if that fails, the old version is put back. Version 1.2.3 and older have
+to be updated by hand once.
 
 ## Set up OpenRGB
 

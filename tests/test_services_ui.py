@@ -249,6 +249,32 @@ def test_panel_drives_core(app):
 def test_source_has_no_forbidden_calls():
     """No telemetry-prone or shell-injection-prone constructs in the code base."""
     from pathlib import Path
-    source = "\n".join(p.read_text("utf-8") for p in (Path(__file__).parents[1] / "src").rglob("*.py"))
-    for forbidden in ("shell=True", "verify=False", "eval(", "requests.", "urllib.request", "SetWindowsHookEx"):
+    files = {p.name: p.read_text("utf-8") for p in (Path(__file__).parents[1] / "src").rglob("*.py") if p.name != "__init__.py"}
+    updater = files["updater.py"]
+    source = "\n".join(files.values())
+    for forbidden in ("shell=True", "verify=False", "eval(", "requests.", "SetWindowsHookEx"):
         assert forbidden not in source
+    assert [name for name, text in files.items() if "urllib.request" in text] == ["updater.py"], "only updates use the internet"
+    addresses = {line.split('"')[1] for line in updater.splitlines() if '= "http' in line}
+    assert len(addresses) == 2 and all("github.com/" in a and "/Korryan/LumiControl/releases/" in a for a in addresses)
+
+
+def test_update_card(monkeypatch, tmp_path):
+    from lumicontrol.services import updater
+    from lumicontrol.ui.update_card import UpdateCard
+    app = QApplication.instance() or QApplication([])
+    release, started, quits = updater.Release("9.0.0", "", 1, ""), [], []
+    monkeypatch.setattr(updater, "check", lambda: None)
+    monkeypatch.setattr(updater, "install_dir", lambda: tmp_path)
+    monkeypatch.setattr(updater, "download", lambda _r, progress: progress(50) or tmp_path)
+    monkeypatch.setattr(updater, "start_installation", started.append)
+    card = UpdateCard()
+    card.quit_requested.connect(lambda: quits.append(1))
+    card._work()
+    assert "nejnovější" in card._text.text() and not started
+    monkeypatch.setattr(updater, "check", lambda: release)
+    card._work()
+    assert "9.0.0" in card._text.text() and card._button.text() == "Nainstalovat a restartovat" and not started
+    card._button.click()
+    app.processEvents()
+    assert started == [tmp_path] and quits == [1]

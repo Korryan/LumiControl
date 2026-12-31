@@ -26,6 +26,7 @@ from .controller import Controller
 from .device_widget import GROUP_ICONS, STATUS_TEXT, status_color
 from .profile_editor import ProfileEditor
 from .styles import current, visible_accent
+from .update_card import UpdateCard
 from .widgets import Card, ComboBox, IconButton, IconLabel, Slider, StatusDot, Toggle, clear_layout, label, row
 
 POLICIES = [("keep", "Zachovat aktuální stav zařízení"), ("last", "Obnovit poslední nastavení"),
@@ -130,6 +131,7 @@ class SettingsWindow(QWidget):
     theme_changed = Signal()
     hotkeys_changed = Signal()
     logging_changed = Signal()
+    quit_requested = Signal()
 
     PAGES = [("general", "Obecné", "settings"), ("compat", "Zařízení a kompatibilita", "chip"),
              ("openrgb", "Počítač a OpenRGB", "desktop"), ("tapo", "LED pásek Tapo", "strip"),
@@ -770,7 +772,11 @@ class SettingsWindow(QWidget):
 
     # -- about ----------------------------------------------------------------------------------------------------
     def _build_about(self, title: str) -> Page:
-        page = Page(title, f"LumiControl {__version__}. Pracuje jen v tomto počítači a v místní síti, neposílá žádnou telemetrii.")
+        page = Page(title, "Světla ovládá jen v tomto počítači a v místní síti, neposílá žádnou telemetrii. "
+                    "K internetu se připojí jen tehdy, když kliknete na kontrolu aktualizací.")
+        self.updates = UpdateCard()
+        self.updates.quit_requested.connect(self.quit_requested)
+        page.box.addWidget(self.updates)
         self._timeline = label("", "muted", wrap=True)
         card = Card()
         card.body.addWidget(label("Jak rychle se po startu nastavila světla", "value"))
