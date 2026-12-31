@@ -2,6 +2,7 @@
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 datas, binaries, hidden = collect_all("winrt")
+datas += [("LICENSE", ".")]        # the GPL has to accompany the program
 hidden += collect_submodules("kasa", filter=lambda name: not name.startswith("kasa.cli"))
 hidden += ["keyring.backends.Windows", "win32ctypes.core"]
 

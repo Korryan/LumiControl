@@ -118,3 +118,9 @@ See [HARDWARE_SUPPORT.md](HARDWARE_SUPPORT.md). No physical device has been test
 - `LumiControl.exe --self-check` writes `%LOCALAPPDATA%\LumiControl\self-check.txt` listing whether all bundled
   libraries load. It does not touch any device.
 - Settings → *Obecné* → **Diagnostický protokol** turns on a rotating log. E-mails, passwords and MAC addresses are removed.
+
+## License
+
+Copyright (C) 2026 Korryan. LumiControl is free software under the [GNU General Public License, version 3](LICENSE), and
+comes without any warranty. It bundles python-kasa and openrgb-python (GPL-3) and Qt for Python (LGPL-3), which keep
+their own licenses.
